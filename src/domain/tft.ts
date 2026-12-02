@@ -13,3 +13,14 @@ export function tftStageLabel(lastRound: number | null | undefined): string | nu
 export function ordinalFr(placement: number): string {
   return placement === 1 ? '1ʳᵉ' : `${placement}ᵉ`;
 }
+
+/**
+ * Gold cost from a match unit's `rarity`. Riot skips values between tiers
+ * (0, 1, 2, 4, 6 for 1- to 5-cost), and this stays valid on sets whose static
+ * data is not published yet.
+ */
+export function tftCostFromRarity(rarity: number | null | undefined): number {
+  const costs = [1, 2, 3, 4, 4, 5, 5, 6, 6];
+  if (rarity === null || rarity === undefined || rarity < 0) return 1;
+  return costs[Math.min(rarity, costs.length - 1)];
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ordinalFr, tftStageLabel } from './tft';
+import { ordinalFr, tftCostFromRarity, tftStageLabel } from './tft';
 
 describe('tftStageLabel', () => {
   it('maps stage 1 rounds', () => {
@@ -25,5 +25,15 @@ describe('ordinalFr', () => {
   it('uses the feminine first form', () => {
     assert.equal(ordinalFr(1), '1ʳᵉ');
     assert.equal(ordinalFr(4), '4ᵉ');
+  });
+});
+
+describe('tftCostFromRarity', () => {
+  it('maps Riot rarity tiers to gold cost', () => {
+    assert.deepEqual([0, 1, 2, 4, 6].map(tftCostFromRarity), [1, 2, 3, 4, 5]);
+  });
+
+  it('defaults to 1 when missing', () => {
+    assert.equal(tftCostFromRarity(undefined), 1);
   });
 });

@@ -217,7 +217,7 @@ export class TftTracker {
     const fresh = Date.now() - endedAt <= ANNOUNCE_WINDOW_MS;
 
     const queueType = tftQueueTypeFor(queueId);
-    const rankBefore = queueType ? this.lastKnownRank(account.id, queueType) : null;
+    const rankBefore = queueType ? this.lastKnownRank(account.id, queueType, endedAt) : null;
     const rankAfter = queueType ? await this.api.getRankedEntry(puuid, queueType, true).catch(() => null) : null;
     const delta = rankBefore && rankAfter ? rankDelta(rankBefore, rankAfter) : null;
 
@@ -321,17 +321,23 @@ export class TftTracker {
     );
   }
 
-  /** Last recorded rank in this queue, used as the "before" side of the LP delta. */
+  /**
+   * Last rank recorded in this queue before the game ended — the "before" side
+   * of the LP delta. A later snapshot (baseline taken after the game, e.g. on a
+   * first run) already includes the result and would report a bogus ±0.
+   */
   private lastKnownRank(
     accountId: number,
-    queueType: string
+    queueType: string,
+    endedAt: number
   ): { tier: string; rank: string; leaguePoints: number } | null {
     const row = getDatabase()
       .prepare(
         `SELECT tier, rank, league_points FROM tft_league_snapshots
-         WHERE account_id = ? AND queue_type = ? ORDER BY captured_at DESC, id DESC LIMIT 1`
+         WHERE account_id = ? AND queue_type = ? AND captured_at <= ?
+         ORDER BY captured_at DESC, id DESC LIMIT 1`
       )
-      .get(accountId, queueType) as { tier: string; rank: string; league_points: number } | undefined;
+      .get(accountId, queueType, endedAt) as { tier: string; rank: string; league_points: number } | undefined;
     return row ? { tier: row.tier, rank: row.rank, leaguePoints: row.league_points } : null;
   }
 

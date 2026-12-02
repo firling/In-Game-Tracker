@@ -1,16 +1,11 @@
 import axios from 'axios';
 import { createLogger } from '../core/logger';
+import { dataDragon } from './ddragon';
 
 const log = createLogger('tft:data');
 
 const CDRAGON = 'https://raw.communitydragon.org/latest';
 const REFRESH_INTERVAL_MS = 12 * 60 * 60 * 1000;
-
-export interface TftChampionInfo {
-  name: string;
-  cost: number;
-  iconUrl: string | null;
-}
 
 export interface TftNamedAsset {
   name: string;
@@ -20,26 +15,30 @@ export interface TftNamedAsset {
 interface CdragonChampion {
   apiName: string;
   name: string;
-  cost: number;
   tileIcon?: string | null;
   squareIcon?: string | null;
 }
 
-interface CdragonTrait {
-  apiName: string;
-  name: string;
-  icon?: string | null;
-}
-
-interface CdragonItem {
+interface CdragonNamed {
   apiName: string;
   name: string;
   icon?: string | null;
 }
 
 interface CdragonTftData {
-  items: CdragonItem[];
-  sets: Record<string, { champions: CdragonChampion[]; traits: CdragonTrait[] }>;
+  items: CdragonNamed[];
+  sets: Record<string, { champions: CdragonChampion[]; traits: CdragonNamed[] }>;
+}
+
+interface AssetIndex {
+  /** Keyed by lower-cased apiName. */
+  byApiName: Map<string, TftNamedAsset>;
+  /** Keyed by normalised English name ("steadfastheart", "drmundo"). */
+  byEnglishName: Map<string, TftNamedAsset>;
+}
+
+function emptyIndex(): AssetIndex {
+  return { byApiName: new Map(), byEnglishName: new Map() };
 }
 
 /** CommunityDragon serves game textures as PNG under the same lower-cased path. */
@@ -48,18 +47,60 @@ export function cdragonAssetUrl(texturePath: string | null | undefined): string 
   return `${CDRAGON}/game/${texturePath.toLowerCase().replace(/\.(tex|dds)$/, '.png')}`;
 }
 
+/** "Dr. Mundo" / "DrMundo" / "Protector's Vow" -> "drmundo" / "protectorsvow". */
+export function normalizeName(value: string): string {
+  return value
+    .normalize('NFD')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Candidate base names for an id CommunityDragon does not know, most specific
+ * first: "DA_AkaliKDA19" -> ["AkaliKDA", "Akali"], "DA_19_Ahri" -> ["Ahri"],
+ * "DA_Seraphine19_Indie" -> ["Seraphine"].
+ */
+export function baseNameCandidates(apiName: string): string[] {
+  const base = apiName
+    .replace(/^(TFT\d*|DA)_/i, '')
+    .replace(/^(Item_|Component_|\d+_)+/i, '')
+    .replace(/\d+/g, '')
+    .split('_')
+    .filter(Boolean)[0];
+  if (!base) return [];
+
+  const candidates = [base];
+  const words = base.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+/g) ?? [];
+  for (let size = words.length - 1; size >= 1; size -= 1) {
+    candidates.push(words.slice(0, size).join(''));
+  }
+  return [...new Set(candidates)];
+}
+
+/** "DemonVision" -> "Demon Vision". */
+export function prettifyId(raw: string): string {
+  const base = baseNameCandidates(raw)[0] ?? raw;
+  return base.replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+}
+
+/** Unique traits are named after their champion: "DA_Garen19_UniqueTrait". */
+const UNIQUE_TRAIT = /_(Unique|Superstar)Trait$/i;
+const EMBLEM = /_Emblem$|EmblemItem$/i;
+
 /**
  * TFT static data (champion, trait and item names + icons) from CommunityDragon.
  *
  * Riot's match payload only carries internal ids (`TFT17_Jinx`,
- * `TFT_Item_InfinityEdge`), so this is what turns them into French names and
- * artwork. Every set is indexed, so a game from the previous set still renders
- * during a set transition. Failures are non-fatal: embeds fall back to ids.
+ * `TFT_Item_InfinityEdge`). Exact ids are looked up first. A set CommunityDragon
+ * has not extracted yet (e.g. the `DA_*19` ids of the new client) falls back to
+ * the English name hidden in the id, matched against every known set — items
+ * and many traits are reused across sets — then to Data Dragon for champions,
+ * which are always League champions. Failures are non-fatal.
  */
 class TftDataService {
-  private champions = new Map<string, TftChampionInfo>();
-  private traits = new Map<string, TftNamedAsset>();
-  private items = new Map<string, TftNamedAsset>();
+  private champions = emptyIndex();
+  private traits = emptyIndex();
+  private items = emptyIndex();
   private refreshTimer: NodeJS.Timeout | null = null;
   private loading: Promise<void> | null = null;
 
@@ -78,7 +119,7 @@ class TftDataService {
   }
 
   get ready(): boolean {
-    return this.champions.size > 0;
+    return this.items.byApiName.size > 0;
   }
 
   /** Lazily (re)loads when a previous attempt failed — e.g. CDragon was down at boot. */
@@ -88,7 +129,7 @@ class TftDataService {
   }
 
   private refresh(): Promise<void> {
-    // Concurrent callers share one 25 MB download.
+    // Concurrent callers share the downloads.
     this.loading ??= this.load().finally(() => {
       this.loading = null;
     });
@@ -96,50 +137,113 @@ class TftDataService {
   }
 
   private async load(): Promise<void> {
+    // English names only serve as a join key; fetched first and dropped so the
+    // two ~25 MB payloads are never held at the same time.
+    const english = await this.fetchEnglishNames();
     const response = await axios.get<CdragonTftData>(`${CDRAGON}/cdragon/tft/fr_fr.json`, { timeout: 60_000 });
     const data = response.data;
 
-    const champions = new Map<string, TftChampionInfo>();
-    const traits = new Map<string, TftNamedAsset>();
-    // Ascending set order: the newest definition of a reused id wins.
-    const setKeys = Object.keys(data.sets).sort((a, b) => Number(a) - Number(b));
-    for (const key of setKeys) {
-      const set = data.sets[key];
-      for (const champion of set.champions) {
-        champions.set(champion.apiName.toLowerCase(), {
-          name: champion.name,
-          cost: champion.cost,
-          iconUrl: championIcon(champion)
-        });
+    const champions = emptyIndex();
+    const traits = emptyIndex();
+    const items = emptyIndex();
+
+    const add = (index: AssetIndex, apiName: string, asset: TftNamedAsset) => {
+      index.byApiName.set(apiName.toLowerCase(), asset);
+      const englishName = english.get(apiName.toLowerCase());
+      // Keep the first entry that has artwork for a given English name.
+      const key = englishName ? normalizeName(englishName) : null;
+      if (key && (!index.byEnglishName.has(key) || (asset.iconUrl && !index.byEnglishName.get(key)?.iconUrl))) {
+        index.byEnglishName.set(key, asset);
       }
-      for (const trait of set.traits) {
-        traits.set(trait.apiName.toLowerCase(), { name: trait.name, iconUrl: cdragonAssetUrl(trait.icon) });
+    };
+
+    // Newest set first, so English-name matches prefer the latest artwork.
+    const setKeys = Object.keys(data.sets).sort((a, b) => Number(b) - Number(a));
+    for (const key of setKeys) {
+      for (const champion of data.sets[key].champions) {
+        add(champions, champion.apiName, { name: champion.name, iconUrl: championIcon(champion) });
+      }
+      for (const trait of data.sets[key].traits) {
+        add(traits, trait.apiName, { name: trait.name, iconUrl: cdragonAssetUrl(trait.icon) });
       }
     }
-
-    const items = new Map<string, TftNamedAsset>();
     for (const item of data.items) {
-      items.set(item.apiName.toLowerCase(), { name: item.name, iconUrl: cdragonAssetUrl(item.icon) });
+      add(items, item.apiName, { name: item.name, iconUrl: cdragonAssetUrl(item.icon) });
     }
 
     this.champions = champions;
     this.traits = traits;
     this.items = items;
-    log.info('Données TFT chargées', { champions: champions.size, traits: traits.size, items: items.size });
+    log.info('Données TFT chargées', {
+      champions: champions.byApiName.size,
+      traits: traits.byApiName.size,
+      items: items.byApiName.size
+    });
   }
 
-  champion(apiName: string): TftChampionInfo {
-    return (
-      this.champions.get(apiName.toLowerCase()) ?? { name: prettifyId(apiName), cost: 1, iconUrl: null }
-    );
+  private async fetchEnglishNames(): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    try {
+      const { data } = await axios.get<CdragonTftData>(`${CDRAGON}/cdragon/tft/en_us.json`, { timeout: 60_000 });
+      for (const set of Object.values(data.sets)) {
+        for (const entry of [...set.champions, ...set.traits]) names.set(entry.apiName.toLowerCase(), entry.name);
+      }
+      for (const item of data.items) names.set(item.apiName.toLowerCase(), item.name);
+    } catch (error) {
+      log.warn('Noms anglais TFT indisponibles — correspondances de secours réduites', { error: String(error) });
+    }
+    return names;
+  }
+
+  /**
+   * Shorter prefixes ("AkaliKDA" -> "Akali") only make sense for champion
+   * skins; for traits and items they produce false matches ("DemonVision" -> "Demon").
+   */
+  private byEnglish(index: AssetIndex, apiName: string, allowPrefixes = false): TftNamedAsset | null {
+    const candidates = baseNameCandidates(apiName);
+    for (const candidate of allowPrefixes ? candidates : candidates.slice(0, 1)) {
+      const hit = index.byEnglishName.get(normalizeName(candidate));
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  champion(apiName: string): TftNamedAsset {
+    const exact = this.champions.byApiName.get(apiName.toLowerCase());
+    if (exact) return exact;
+
+    // TFT artwork of the same champion from another set, else its League tile:
+    // every TFT unit outside one-off summons is a League champion.
+    const fromOtherSet = this.byEnglish(this.champions, apiName, true);
+    if (fromOtherSet?.iconUrl) return fromOtherSet;
+    for (const candidate of baseNameCandidates(apiName)) {
+      const league = dataDragon.findChampion(candidate);
+      if (league) return { name: league.name, iconUrl: league.tileUrl };
+    }
+    return fromOtherSet ?? { name: prettifyId(apiName), iconUrl: null };
   }
 
   trait(apiName: string): TftNamedAsset {
-    return this.traits.get(apiName.toLowerCase()) ?? { name: prettifyId(apiName), iconUrl: null };
+    const exact = this.traits.byApiName.get(apiName.toLowerCase());
+    if (exact) return exact;
+
+    if (UNIQUE_TRAIT.test(apiName)) {
+      const champion = this.champion(apiName.replace(UNIQUE_TRAIT, ''));
+      return { name: champion.name, iconUrl: null };
+    }
+    return this.byEnglish(this.traits, apiName) ?? { name: prettifyId(apiName), iconUrl: null };
   }
 
   item(apiName: string): TftNamedAsset {
-    return this.items.get(apiName.toLowerCase()) ?? { name: prettifyId(apiName), iconUrl: null };
+    const exact = this.items.byApiName.get(apiName.toLowerCase());
+    if (exact) return exact;
+
+    if (EMBLEM.test(apiName)) {
+      const traitId = apiName.replace(EMBLEM, '');
+      const byName = this.items.byEnglishName.get(`${normalizeName(prettifyId(traitId))}emblem`);
+      return byName ?? { name: `Emblème ${this.trait(traitId).name}`, iconUrl: null };
+    }
+    return this.byEnglish(this.items, apiName) ?? { name: prettifyId(apiName), iconUrl: null };
   }
 }
 
@@ -147,15 +251,6 @@ class TftDataService {
 function championIcon(champion: CdragonChampion): string | null {
   if (champion.squareIcon && /splash_tile/i.test(champion.squareIcon)) return cdragonAssetUrl(champion.squareIcon);
   return cdragonAssetUrl(champion.tileIcon) ?? cdragonAssetUrl(champion.squareIcon);
-}
-
-/** "TFT17_MissFortune" -> "Miss Fortune"; last resort when CDragon has no entry. */
-export function prettifyId(raw: string): string {
-  return raw
-    .replace(/^TFT\d*_?(Item_)?/i, '')
-    .replace(/_/g, ' ')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .trim();
 }
 
 export const tftData = new TftDataService();

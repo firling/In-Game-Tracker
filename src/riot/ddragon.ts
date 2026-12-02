@@ -93,6 +93,20 @@ class DataDragonService {
     return `${DDRAGON}/cdn/img/champion/splash/${slug}_0.jpg`;
   }
 
+  /**
+   * Loose lookup by id or display name ("DrMundo", "Dr. Mundo", "ksante"),
+   * for sources that only carry a champion's name.
+   */
+  findChampion(name: string): { name: string; tileUrl: string } | null {
+    const key = normalize(name);
+    for (const entry of this.byChampionSlug.values()) {
+      if (normalize(entry.id) === key || normalize(entry.name) === key) {
+        return { name: entry.name, tileUrl: `${DDRAGON}/cdn/img/champion/tiles/${entry.id}_0.jpg` };
+      }
+    }
+    return null;
+  }
+
   itemIconUrl(itemId: number): string | null {
     if (!itemId || !this.version) return null;
     return `${DDRAGON}/cdn/${this.version}/img/item/${itemId}.png`;
@@ -101,6 +115,13 @@ class DataDragonService {
   get currentVersion(): string {
     return this.version;
   }
+}
+
+function normalize(value: string): string {
+  return value
+    .normalize('NFD')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
 }
 
 export const dataDragon = new DataDragonService();

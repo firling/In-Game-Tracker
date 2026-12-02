@@ -35,21 +35,25 @@ export interface TftBoardView {
   units: TftBoardUnit[];
 }
 
-/* ---------------------------------------------------------------- palette -- */
+/*
+ * Discord shows embed images at roughly 400–520 px wide, whatever their real
+ * size. The canvas is kept narrow and every element large so the board stays
+ * readable once scaled down — that matters more than fitting many units per row.
+ */
 
 const FONT = '"DejaVu Sans", "Segoe UI", Arial, sans-serif';
-const WIDTH = 1000;
-const PADDING = 28;
+const WIDTH = 760;
+const PADDING = 24;
 
-const BG_TOP = '#161a23';
+const BG_TOP = '#171b24';
 const BG_BOTTOM = '#0d1016';
-const TEXT = '#f2f4f8';
-const TEXT_MUTED = '#8b93a5';
+const TEXT = '#f4f6fa';
+const TEXT_MUTED = '#9aa3b5';
 
 export function placementColor(placement: number): string {
   if (placement === 1) return '#ffcf40';
   if (placement === 2) return '#cfd8e3';
-  if (placement === 3) return '#d8925a';
+  if (placement === 3) return '#e09a5f';
   if (placement === 4) return '#2dc08d';
   return '#ed4245';
 }
@@ -63,7 +67,7 @@ function costColor(cost: number): string {
   return '#ff5a7a';
 }
 
-const STAR_COLORS = ['#cd8a4f', '#d7e1ea', '#ffd34d', '#7ef9ff'];
+const STAR_COLORS = ['#d08f55', '#dfe8f0', '#ffd34d', '#7ef9ff'];
 
 type Fill = string | ReturnType<SKRSContext2D['createLinearGradient']>;
 
@@ -76,8 +80,8 @@ function traitFill(ctx: SKRSContext2D, style: number, x: number, y: number, size
     return gradient;
   }
   if (style === 3) return '#e3b448';
-  if (style === 2) return '#9fb2c0';
-  return '#9a6b55';
+  if (style === 2) return '#a9bac7';
+  return '#a2705a';
 }
 
 /* ----------------------------------------------------------------- images -- */
@@ -144,59 +148,110 @@ function fitText(ctx: SKRSContext2D, text: string, maxWidth: number): string {
   return `${truncated}…`;
 }
 
+/** Up to two initials, for icons we have no artwork for. */
+function initials(name: string): string {
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  return name.slice(0, 2).toUpperCase();
+}
+
 /* ---------------------------------------------------------------- layout -- */
 
-const HEADER_HEIGHT = 112;
-const TRAIT_RADIUS = 25;
-const TRAIT_ROW_HEIGHT = 74;
-const CARD = 92;
-const CARD_GAP = 14;
-const STAR_ROW = 22;
-const ITEM = 28;
-const UNIT_ROW_HEIGHT = STAR_ROW + CARD + 6 + ITEM + 26 + 12;
-const MAX_TRAITS = Math.floor((WIDTH - PADDING * 2 + 18) / (TRAIT_RADIUS * 2 + 18));
+const HEADER_HEIGHT = 128;
+
+const PILL_HEIGHT = 44;
+const PILL_GAP = 10;
+const PILL_HEX = 17;
+const MAX_TRAIT_ROWS = 2;
+
+const CARD = 106;
+const CARD_GAP = 13;
+const STAR_ROW = 26;
+const ITEM = 34;
+const UNIT_ROW_HEIGHT = STAR_ROW + CARD + 6 + ITEM + 30 + 14;
 const UNITS_PER_ROW = Math.floor((WIDTH - PADDING * 2 + CARD_GAP) / (CARD + CARD_GAP));
+const MAX_UNIT_ROWS = 2;
+
+interface PillLayout {
+  trait: TftBoardTrait;
+  icon: Image | null;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+}
 
 /** Renders the end-of-game board as a PNG suitable for a Discord embed image. */
 export async function renderTftBoard(view: TftBoardView): Promise<Buffer> {
-  const traits = view.traits.slice(0, MAX_TRAITS);
-  const units = view.units.slice(0, UNITS_PER_ROW * 2);
-  const unitRows = Math.max(1, Math.ceil(units.length / UNITS_PER_ROW));
-  const height = HEADER_HEIGHT + (traits.length > 0 ? TRAIT_ROW_HEIGHT : 0) + unitRows * UNIT_ROW_HEIGHT + PADDING;
+  const units = view.units.slice(0, UNITS_PER_ROW * MAX_UNIT_ROWS);
 
   // Kick every download off at once; drawing below awaits the cached promises.
   const [traitIcons, unitIcons, itemIcons] = await Promise.all([
-    Promise.all(traits.map((trait) => fetchImage(trait.iconUrl))),
+    Promise.all(view.traits.map((trait) => fetchImage(trait.iconUrl))),
     Promise.all(units.map((unit) => fetchImage(unit.iconUrl))),
-    Promise.all(units.map((unit) => Promise.all(unit.items.map((item) => fetchImage(item.iconUrl)))))
+    Promise.all(units.map((unit) => Promise.all(unit.items.slice(0, 3).map((item) => fetchImage(item.iconUrl)))))
   ]);
+
+  // Trait pills are laid out first: their wrapping decides the canvas height.
+  const measure = createCanvas(1, 1).getContext('2d');
+  measure.font = `bold 19px ${FONT}`;
+  const pills = layoutPills(measure, view.traits, traitIcons, HEADER_HEIGHT);
+  const lastPillRowTop = pills.length > 0 ? Math.max(...pills.map((pill) => pill.y)) : HEADER_HEIGHT;
+  const traitsHeight = pills.length > 0 ? lastPillRowTop - HEADER_HEIGHT + PILL_HEIGHT + 18 : 0;
+
+  const unitRows = Math.max(1, Math.ceil(units.length / UNITS_PER_ROW));
+  const unitsTop = HEADER_HEIGHT + traitsHeight;
+  const height = unitsTop + unitRows * UNIT_ROW_HEIGHT + PADDING - 14;
 
   const canvas = createCanvas(WIDTH, height);
   const ctx = canvas.getContext('2d');
 
   drawBackground(ctx, height, view.placement);
   drawHeader(ctx, view);
-
-  let y = HEADER_HEIGHT;
-  if (traits.length > 0) {
-    drawTraits(ctx, traits, traitIcons, y);
-    y += TRAIT_ROW_HEIGHT;
-  }
+  for (const pill of pills) drawPill(ctx, pill);
 
   units.forEach((unit, index) => {
     const row = Math.floor(index / UNITS_PER_ROW);
     const column = index % UNITS_PER_ROW;
-    const x = PADDING + column * (CARD + CARD_GAP);
-    drawUnit(ctx, unit, unitIcons[index], itemIcons[index], x, y + row * UNIT_ROW_HEIGHT);
+    const rowCount = Math.min(UNITS_PER_ROW, units.length - row * UNITS_PER_ROW);
+    // Centre a partial last row instead of leaving it hanging on the left.
+    const rowWidth = rowCount * CARD + (rowCount - 1) * CARD_GAP;
+    const x = (WIDTH - rowWidth) / 2 + column * (CARD + CARD_GAP);
+    drawUnit(ctx, unit, unitIcons[index], itemIcons[index], x, unitsTop + row * UNIT_ROW_HEIGHT);
   });
 
   if (units.length === 0) {
     ctx.fillStyle = TEXT_MUTED;
-    ctx.font = `italic 20px ${FONT}`;
-    ctx.fillText('Aucune unité sur le plateau', PADDING, y + 60);
+    ctx.font = `italic 22px ${FONT}`;
+    ctx.fillText('Aucune unité sur le plateau', PADDING, unitsTop + 60);
   }
 
   return canvas.encode('png');
+}
+
+function layoutPills(
+  ctx: SKRSContext2D,
+  traits: TftBoardTrait[],
+  icons: Array<Image | null>,
+  top: number
+): PillLayout[] {
+  const pills: PillLayout[] = [];
+  let x = PADDING;
+  let row = 0;
+
+  for (let index = 0; index < traits.length; index += 1) {
+    const trait = traits[index];
+    const label = `${trait.numUnits} ${trait.name}`;
+    const width = Math.min(PILL_HEX * 2 + 22 + ctx.measureText(label).width, WIDTH - PADDING * 2);
+    if (x + width > WIDTH - PADDING) {
+      row += 1;
+      x = PADDING;
+    }
+    if (row >= MAX_TRAIT_ROWS) break;
+    pills.push({ trait, icon: icons[index], label, x, y: top + row * (PILL_HEIGHT + PILL_GAP), width });
+    x += width + PILL_GAP;
+  }
+  return pills;
 }
 
 function drawBackground(ctx: SKRSContext2D, height: number, placement: number): void {
@@ -207,113 +262,114 @@ function drawBackground(ctx: SKRSContext2D, height: number, placement: number): 
   ctx.fillRect(0, 0, WIDTH, height);
 
   // Soft glow in the placement colour behind the header.
-  const glow = ctx.createRadialGradient(0, 0, 10, 0, 0, 520);
-  glow.addColorStop(0, `${placementColor(placement)}40`);
+  const glow = ctx.createRadialGradient(0, 0, 10, 0, 0, 460);
+  glow.addColorStop(0, `${placementColor(placement)}45`);
   glow.addColorStop(1, `${placementColor(placement)}00`);
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, WIDTH, height);
 
   ctx.fillStyle = placementColor(placement);
-  ctx.fillRect(0, 0, 6, height);
+  ctx.fillRect(0, 0, 8, height);
 }
 
 function drawHeader(ctx: SKRSContext2D, view: TftBoardView): void {
   const color = placementColor(view.placement);
 
   // Placement badge.
-  const badgeX = PADDING + 40;
-  const badgeY = 58;
-  hexagonPath(ctx, badgeX, badgeY, 42);
+  const badgeX = PADDING + 46;
+  const badgeY = 60;
+  hexagonPath(ctx, badgeX, badgeY, 48);
   ctx.fillStyle = '#0b0d12';
   ctx.fill();
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 5;
   ctx.strokeStyle = color;
   ctx.stroke();
 
   ctx.fillStyle = color;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `bold 36px ${FONT}`;
-  ctx.fillText(`#${view.placement}`, badgeX, badgeY + 1);
+  ctx.font = `bold 42px ${FONT}`;
+  ctx.fillText(`#${view.placement}`, badgeX, badgeY + 2);
+
+  // LP swing on the right; measured first so the name never runs into it.
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'right';
+  const right = WIDTH - PADDING;
+  let reserved = 0;
+  if (view.lpChange !== null) {
+    const lp = view.lpChange;
+    ctx.fillStyle = lp > 0 ? '#2dc08d' : lp < 0 ? '#ed4245' : TEXT_MUTED;
+    ctx.font = `bold 38px ${FONT}`;
+    const text = `${lp > 0 ? '+' : ''}${lp} LP`;
+    reserved = ctx.measureText(text).width;
+    ctx.fillText(text, right, view.rankLabel ? 56 : 72);
+  }
+  if (view.rankLabel) {
+    ctx.fillStyle = TEXT_MUTED;
+    ctx.font = `20px ${FONT}`;
+    reserved = Math.max(reserved, ctx.measureText(view.rankLabel).width);
+    ctx.fillText(view.rankLabel, right, view.lpChange !== null ? 90 : 72);
+  }
 
   // Name + meta line.
-  const textX = badgeX + 62;
+  const textX = badgeX + 66;
+  const textWidth = right - textX - (reserved > 0 ? reserved + 20 : 0);
   ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = TEXT;
-  ctx.font = `bold 30px ${FONT}`;
-  ctx.fillText(fitText(ctx, view.playerName, 560), textX, 52);
+  ctx.font = `bold 32px ${FONT}`;
+  ctx.fillText(fitText(ctx, view.playerName, textWidth), textX, 56);
 
   const meta = [
-    view.queueName,
-    `Niveau ${view.level}`,
+    `Niv. ${view.level}`,
     view.eliminatedAt ? `Round ${view.eliminatedAt}` : null,
     formatDuration(view.durationSeconds)
   ].filter(Boolean);
   ctx.fillStyle = TEXT_MUTED;
-  ctx.font = `18px ${FONT}`;
-  ctx.fillText(fitText(ctx, meta.join('  ·  '), 560), textX, 84);
-
-  // LP swing on the right.
-  ctx.textAlign = 'right';
-  const right = WIDTH - PADDING;
-  if (view.lpChange !== null) {
-    const lp = view.lpChange;
-    ctx.fillStyle = lp > 0 ? '#2dc08d' : lp < 0 ? '#ed4245' : TEXT_MUTED;
-    ctx.font = `bold 34px ${FONT}`;
-    ctx.fillText(`${lp > 0 ? '+' : ''}${lp} LP`, right, view.rankLabel ? 52 : 68);
-  }
-  if (view.rankLabel) {
-    ctx.fillStyle = TEXT_MUTED;
-    ctx.font = `18px ${FONT}`;
-    ctx.fillText(view.rankLabel, right, view.lpChange !== null ? 84 : 68);
-  }
-  ctx.textAlign = 'left';
+  ctx.font = `21px ${FONT}`;
+  ctx.fillText(fitText(ctx, meta.join('  ·  '), textWidth), textX, 90);
 
   // Separator.
-  ctx.fillStyle = '#ffffff14';
-  ctx.fillRect(PADDING, HEADER_HEIGHT - 8, WIDTH - PADDING * 2, 2);
+  ctx.fillStyle = '#ffffff18';
+  ctx.fillRect(PADDING, HEADER_HEIGHT - 14, WIDTH - PADDING * 2, 2);
 }
 
-function drawTraits(ctx: SKRSContext2D, traits: TftBoardTrait[], icons: Array<Image | null>, top: number): void {
-  const cy = top + TRAIT_ROW_HEIGHT / 2 - 2;
-  let x = PADDING + TRAIT_RADIUS;
+function drawPill(ctx: SKRSContext2D, pill: PillLayout): void {
+  const { trait, x, y, width } = pill;
 
-  traits.forEach((trait, index) => {
-    hexagonPath(ctx, x, cy, TRAIT_RADIUS);
-    ctx.fillStyle = traitFill(ctx, trait.style, x, cy, TRAIT_RADIUS);
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#00000080';
-    ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, PILL_HEIGHT, PILL_HEIGHT / 2);
+  ctx.fillStyle = '#ffffff12';
+  ctx.fill();
 
-    const icon = icons[index];
-    if (icon) {
-      // Trait glyphs are white; draw them dark on the coloured hexagon.
-      const size = TRAIT_RADIUS * 1.15;
-      const glyph = createCanvas(Math.ceil(size), Math.ceil(size));
-      const glyphCtx = glyph.getContext('2d');
-      glyphCtx.drawImage(icon, 0, 0, size, size);
-      glyphCtx.globalCompositeOperation = 'source-in';
-      glyphCtx.fillStyle = '#14161c';
-      glyphCtx.fillRect(0, 0, size, size);
-      ctx.drawImage(glyph, x - size / 2, cy - size / 2, size, size);
-    }
+  const cx = x + PILL_HEX + 6;
+  const cy = y + PILL_HEIGHT / 2;
+  hexagonPath(ctx, cx, cy, PILL_HEX);
+  ctx.fillStyle = traitFill(ctx, trait.style, cx, cy, PILL_HEX);
+  ctx.fill();
 
-    // Unit count bubble.
-    ctx.beginPath();
-    ctx.arc(x + TRAIT_RADIUS * 0.8, cy + TRAIT_RADIUS * 0.75, 11, 0, Math.PI * 2);
-    ctx.fillStyle = '#0b0d12';
-    ctx.fill();
-    ctx.fillStyle = TEXT;
+  if (pill.icon) {
+    // Trait glyphs are white; draw them dark on the coloured hexagon.
+    const size = PILL_HEX * 1.25;
+    const glyph = createCanvas(Math.ceil(size), Math.ceil(size));
+    const glyphCtx = glyph.getContext('2d');
+    glyphCtx.drawImage(pill.icon, 0, 0, size, size);
+    glyphCtx.globalCompositeOperation = 'source-in';
+    glyphCtx.fillStyle = '#14161c';
+    glyphCtx.fillRect(0, 0, size, size);
+    ctx.drawImage(glyph, cx - size / 2, cy - size / 2, size, size);
+  } else {
+    ctx.fillStyle = '#14161c';
     ctx.font = `bold 13px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(trait.numUnits), x + TRAIT_RADIUS * 0.8, cy + TRAIT_RADIUS * 0.75 + 1);
+    ctx.fillText(initials(trait.name), cx, cy + 1);
+  }
 
-    x += TRAIT_RADIUS * 2 + 18;
-  });
+  ctx.fillStyle = TEXT;
+  ctx.font = `bold 19px ${FONT}`;
   ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(fitText(ctx, pill.label, width - PILL_HEX * 2 - 22), cx + PILL_HEX + 8, cy + 1);
   ctx.textBaseline = 'alphabetic';
 }
 
@@ -329,90 +385,96 @@ function drawUnit(
 
   // Stars.
   const stars = Math.max(1, Math.min(4, unit.stars));
-  const starColor = STAR_COLORS[stars - 1];
-  const starSize = 9;
-  const starsWidth = stars * starSize * 2 + (stars - 1) * 2;
+  const starSize = 11;
+  const starsWidth = stars * starSize * 2 + (stars - 1) * 3;
   let starX = x + CARD / 2 - starsWidth / 2 + starSize;
   for (let i = 0; i < stars; i += 1) {
-    starPath(ctx, starX, top + 10, starSize);
-    ctx.fillStyle = starColor;
+    starPath(ctx, starX, top + 12, starSize);
+    ctx.fillStyle = STAR_COLORS[stars - 1];
     ctx.fill();
     ctx.lineWidth = 1.5;
-    ctx.strokeStyle = '#00000099';
+    ctx.strokeStyle = '#000000aa';
     ctx.stroke();
-    starX += starSize * 2 + 2;
+    starX += starSize * 2 + 3;
   }
 
   // Portrait card.
   const cardY = top + STAR_ROW;
   ctx.save();
   ctx.beginPath();
-  ctx.roundRect(x, cardY, CARD, CARD, 12);
+  ctx.roundRect(x, cardY, CARD, CARD, 14);
   ctx.clip();
   if (icon) {
     ctx.drawImage(icon, x, cardY, CARD, CARD);
   } else {
-    ctx.fillStyle = '#252a36';
+    ctx.fillStyle = '#262c3a';
     ctx.fillRect(x, cardY, CARD, CARD);
     ctx.fillStyle = TEXT_MUTED;
-    ctx.font = `bold 34px ${FONT}`;
+    ctx.font = `bold 36px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(unit.name.charAt(0), x + CARD / 2, cardY + CARD / 2);
+    ctx.fillText(initials(unit.name), x + CARD / 2, cardY + CARD / 2);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
   }
-  // Darken the bottom so the cost chip stays readable on bright splash art.
-  const shade = ctx.createLinearGradient(0, cardY + CARD * 0.55, 0, cardY + CARD);
-  shade.addColorStop(0, '#00000000');
-  shade.addColorStop(1, '#000000a0');
-  ctx.fillStyle = shade;
-  ctx.fillRect(x, cardY, CARD, CARD);
   ctx.restore();
 
   ctx.beginPath();
-  ctx.roundRect(x, cardY, CARD, CARD, 12);
-  ctx.lineWidth = 4;
+  ctx.roundRect(x, cardY, CARD, CARD, 14);
+  ctx.lineWidth = 5;
   ctx.strokeStyle = color;
   ctx.stroke();
 
-  // Cost chip.
+  // Cost chip, top-right corner.
+  ctx.beginPath();
+  ctx.arc(x + CARD - 14, cardY + 14, 13, 0, Math.PI * 2);
   ctx.fillStyle = color;
-  ctx.font = `bold 14px ${FONT}`;
-  ctx.textAlign = 'right';
-  ctx.fillText(`${unit.cost}●`, x + CARD - 8, cardY + CARD - 8);
+  ctx.fill();
+  ctx.fillStyle = '#0b0d12';
+  ctx.font = `bold 16px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(unit.cost), x + CARD - 14, cardY + 15);
   ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 
   // Items.
   const itemsTop = cardY + CARD + 6;
   const itemCount = Math.min(3, unit.items.length);
-  const itemsWidth = itemCount * ITEM + Math.max(0, itemCount - 1) * 3;
+  const itemsWidth = itemCount * ITEM + Math.max(0, itemCount - 1) * 2;
   let itemX = x + CARD / 2 - itemsWidth / 2;
   for (let i = 0; i < itemCount; i += 1) {
     const itemIcon = itemIcons[i];
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(itemX, itemsTop, ITEM, ITEM, 5);
+    ctx.roundRect(itemX, itemsTop, ITEM, ITEM, 6);
     ctx.clip();
     if (itemIcon) {
       ctx.drawImage(itemIcon, itemX, itemsTop, ITEM, ITEM);
     } else {
-      ctx.fillStyle = '#2b3140';
+      ctx.fillStyle = '#323949';
       ctx.fillRect(itemX, itemsTop, ITEM, ITEM);
+      ctx.fillStyle = TEXT;
+      ctx.font = `bold 13px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(initials(unit.items[i].name), itemX + ITEM / 2, itemsTop + ITEM / 2 + 1);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
     }
     ctx.restore();
     ctx.beginPath();
-    ctx.roundRect(itemX, itemsTop, ITEM, ITEM, 5);
+    ctx.roundRect(itemX, itemsTop, ITEM, ITEM, 6);
     ctx.lineWidth = 1.5;
-    ctx.strokeStyle = '#000000aa';
+    ctx.strokeStyle = '#000000bb';
     ctx.stroke();
-    itemX += ITEM + 3;
+    itemX += ITEM + 2;
   }
 
   // Name.
   ctx.fillStyle = TEXT;
-  ctx.font = `600 15px ${FONT}`;
+  ctx.font = `bold 19px ${FONT}`;
   ctx.textAlign = 'center';
-  ctx.fillText(fitText(ctx, unit.name, CARD + 8), x + CARD / 2, itemsTop + ITEM + 20);
+  ctx.fillText(fitText(ctx, unit.name, CARD + 10), x + CARD / 2, itemsTop + ITEM + 25);
   ctx.textAlign = 'left';
 }

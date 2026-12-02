@@ -1,12 +1,12 @@
 import { EmbedBuilder } from 'discord.js';
 import { formatDivision, formatLpChange, tierMiniCrestUrl } from '../../domain/rank';
 import type { RankDelta } from '../../domain/rank';
-import { ordinalFr, tftStageLabel } from '../../domain/tft';
+import { ordinalFr, tftCostFromRarity, tftStageLabel } from '../../domain/tft';
 import { tftData } from '../../riot/tftData';
 import type { LeagueEntryDto, TftMatchDto, TftParticipantDto } from '../../riot/types';
 import { clamp, formatDuration, lolchessUrl, mention, riotId } from '../format';
 import type { TftBoardView } from '../render/tftBoard';
-import { EMOJI } from '../theme';
+import { BLANK, EMOJI } from '../theme';
 import type { PlayerRef } from '../viewModels';
 
 export const TFT_BOARD_FILENAME = 'tft-board.png';
@@ -53,7 +53,7 @@ export function activeTraits(participant: TftParticipantDto): TftParticipantDto[
 export function sortedUnits(participant: TftParticipantDto): TftParticipantDto['units'] {
   return [...participant.units].sort(
     (a, b) =>
-      tftData.champion(b.character_id).cost - tftData.champion(a.character_id).cost ||
+      tftCostFromRarity(b.rarity) - tftCostFromRarity(a.rarity) ||
       b.tier - a.tier ||
       (b.itemNames?.length ?? 0) - (a.itemNames?.length ?? 0)
   );
@@ -85,7 +85,7 @@ export function tftBoardView(view: TftResultView): TftBoardView {
       const champion = tftData.champion(unit.character_id);
       return {
         name: champion.name,
-        cost: champion.cost,
+        cost: tftCostFromRarity(unit.rarity),
         iconUrl: champion.iconUrl,
         stars: unit.tier,
         items: (unit.itemNames ?? []).map((item) => tftData.item(item))
@@ -94,17 +94,17 @@ export function tftBoardView(view: TftResultView): TftBoardView {
   };
 }
 
-function lobbyLines(view: TftResultView): string {
-  const players = [...view.match.info.participants].sort((a, b) => a.placement - b.placement);
-  return players
+/** Lobby split in two columns (top 4 / bottom 4) to keep the embed short. */
+function lobbyColumns(view: TftResultView): [string, string] {
+  const lines = [...view.match.info.participants]
+    .sort((a, b) => a.placement - b.placement)
     .map((p) => {
-      const name = p.riotIdGameName ? p.riotIdGameName : 'Joueur';
-      const self = p.puuid === view.participant.puuid;
-      const tracked = view.trackedPuuids.has(p.puuid);
-      const label = self || tracked ? `**${name}**` : name;
-      return `\`${p.placement}\` ${self ? '➤ ' : ''}${label} · niv. ${p.level}`;
-    })
-    .join('\n');
+      const name = clamp(p.riotIdGameName || 'Joueur', 20);
+      const highlighted = p.puuid === view.participant.puuid || view.trackedPuuids.has(p.puuid);
+      return `\`${p.placement}\` ${highlighted ? `**${name}**` : name}`;
+    });
+  const half = Math.ceil(lines.length / 2);
+  return [lines.slice(0, half).join('\n') || '—', lines.slice(half).join('\n') || '—'];
 }
 
 function compositionText(participant: TftParticipantDto): string {
@@ -118,8 +118,9 @@ function compositionText(participant: TftParticipantDto): string {
 }
 
 /**
- * End-of-game TFT embed. With `withBoardImage`, the composition is shown by
- * the attached render (see `renderTftBoard`) instead of a text field.
+ * End-of-game TFT embed. With `withBoardImage`, the attached render (see
+ * `renderTftBoard`) carries the level, traits and composition, so the embed
+ * keeps only what the image does not show.
  */
 export function tftResultEmbed(view: TftResultView, withBoardImage = false): EmbedBuilder {
   const { participant, player } = view;
@@ -127,7 +128,7 @@ export function tftResultEmbed(view: TftResultView, withBoardImage = false): Emb
 
   const summary = [
     `${mention(player.discordUserId)} termine **${ordinalFr(participant.placement)}** sur ${view.match.info.participants.length}`,
-    `Niveau ${participant.level}`,
+    withBoardImage ? null : `Niveau ${participant.level}`,
     participant.placement > 1 && stage ? `éliminé en ${stage}` : null
   ]
     .filter(Boolean)
@@ -156,23 +157,29 @@ export function tftResultEmbed(view: TftResultView, withBoardImage = false): Emb
     embed.addFields({ name: `${EMOJI.rank} Rang`, value: lines.join('\n'), inline: true });
   }
 
-  embed.addFields(
-    { name: `${EMOJI.damage} Dégâts`, value: `${participant.total_damage_to_players}`, inline: true },
-    { name: '☠️ Éliminations', value: `${participant.players_eliminated ?? 0}`, inline: true }
-  );
-
-  const traits = activeTraits(participant)
-    .slice(0, 10)
-    .map((trait) => `${TRAIT_STYLE_EMOJI[Math.min(trait.style, 4)]} ${trait.num_units} ${tftData.trait(trait.name).name}`);
-  if (traits.length > 0) {
-    embed.addFields({ name: '🧬 Synergies', value: clamp(traits.join('  '), 1024), inline: false });
+  // Some modes report these as 0 for everyone: only show them when meaningful.
+  if (participant.total_damage_to_players > 0) {
+    embed.addFields({ name: `${EMOJI.damage} Dégâts`, value: `${participant.total_damage_to_players}`, inline: true });
+  }
+  if ((participant.players_eliminated ?? 0) > 0) {
+    embed.addFields({ name: '☠️ Éliminations', value: `${participant.players_eliminated}`, inline: true });
   }
 
   if (!withBoardImage) {
+    const traits = activeTraits(participant)
+      .slice(0, 10)
+      .map((trait) => `${TRAIT_STYLE_EMOJI[Math.min(trait.style, 4)]} ${trait.num_units} ${tftData.trait(trait.name).name}`);
+    if (traits.length > 0) {
+      embed.addFields({ name: '🧬 Synergies', value: clamp(traits.join('  '), 1024), inline: false });
+    }
     embed.addFields({ name: '🎲 Composition', value: compositionText(participant), inline: false });
   }
 
-  embed.addFields({ name: '🧩 Lobby', value: clamp(lobbyLines(view), 1024), inline: false });
+  const [top, bottom] = lobbyColumns(view);
+  embed.addFields(
+    { name: '🧩 Lobby', value: top, inline: true },
+    { name: BLANK, value: bottom, inline: true }
+  );
 
   if (withBoardImage) embed.setImage(`attachment://${TFT_BOARD_FILENAME}`);
   return embed;
