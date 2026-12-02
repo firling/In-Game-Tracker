@@ -41,10 +41,26 @@ export const QUEUE_RANKED_SOLO = 420;
 export const QUEUE_RANKED_FLEX = 440;
 export const TRACKED_QUEUES: readonly number[] = [QUEUE_RANKED_SOLO, QUEUE_RANKED_FLEX];
 
+export const QUEUE_TFT_NORMAL = 1090;
 export const QUEUE_TFT_RANKED = 1100;
 export const QUEUE_TFT_HYPER_ROLL = 1130;
 export const QUEUE_TFT_DOUBLE_UP = 1160;
-export const TRACKED_TFT_QUEUES: readonly number[] = [QUEUE_TFT_RANKED, QUEUE_TFT_DOUBLE_UP];
+export const TRACKED_TFT_QUEUES: readonly number[] = [
+  QUEUE_TFT_NORMAL,
+  QUEUE_TFT_RANKED,
+  QUEUE_TFT_HYPER_ROLL,
+  QUEUE_TFT_DOUBLE_UP
+];
+
+/**
+ * League entry backing a TFT queue's LP. Hyper Roll is rated, not tiered, and
+ * normals have no rank: neither gets an LP line.
+ */
+export function tftQueueTypeFor(queueId: number): string | null {
+  if (queueId === QUEUE_TFT_RANKED) return 'RANKED_TFT';
+  if (queueId === QUEUE_TFT_DOUBLE_UP) return 'RANKED_TFT_DOUBLE_UP';
+  return null;
+}
 
 export type QueueType = 'RANKED_SOLO_5x5' | 'RANKED_FLEX_SR';
 

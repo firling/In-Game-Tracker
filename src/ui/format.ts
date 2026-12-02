@@ -42,6 +42,10 @@ export function opggUrl(gameName: string, tagLine: string, platform: string): st
   return `https://op.gg/lol/summoners/${opggRegionFor(platformOrDefault(platform))}/${profileSlug(gameName, tagLine)}`;
 }
 
+export function lolchessUrl(gameName: string, tagLine: string, platform: string): string {
+  return `https://lolchess.gg/profile/${opggRegionFor(platformOrDefault(platform))}/${profileSlug(gameName, tagLine)}`;
+}
+
 /** Live-game scouting page — only useful while the game is running. */
 export function porofessorUrl(gameName: string, tagLine: string, platform: string): string {
   return `https://porofessor.gg/live/${opggRegionFor(platformOrDefault(platform))}/${profileSlug(gameName, tagLine)}`;

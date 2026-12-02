@@ -1,6 +1,8 @@
 import { getDatabase } from '../index';
 
 export const SETTING_RIOT_API_KEY = 'riot_api_key';
+/** Optional key used only for TFT endpoints (a LoL-only key gets 403 there). */
+export const SETTING_RIOT_TFT_API_KEY = 'riot_tft_api_key';
 
 export function getSetting(key: string): string | null {
   const row = getDatabase().prepare('SELECT value FROM settings WHERE key = ?').get(key) as

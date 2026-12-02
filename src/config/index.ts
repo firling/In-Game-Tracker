@@ -114,6 +114,8 @@ export interface AppConfig {
   readonly riot: {
     /** Bootstrap key. The live key is stored in the database and may be rotated at runtime. */
     readonly apiKey: string;
+    /** Optional dedicated TFT key; TFT reuses `apiKey` when absent. */
+    readonly tftApiKey: string | null;
     readonly platform: Platform;
     readonly region: RegionalRoute;
     /** `development` keys get the much tighter 20 req/s — 100 req/2min budget. */
@@ -156,6 +158,7 @@ export const config: AppConfig = {
   },
   riot: {
     apiKey: required('RIOT_API_KEY'),
+    tftApiKey: optionalOrNull('RIOT_TFT_API_KEY'),
     platform: riotPlatform,
     region: regionalRouteFor(riotPlatform),
     keyTier: optional('RIOT_KEY_TIER', 'development') === 'production' ? 'production' : 'development'

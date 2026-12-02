@@ -89,20 +89,44 @@ export interface MatchDto {
   };
 }
 
+export interface TftTraitDto {
+  name: string;
+  num_units: number;
+  /** 0 inactive, 1 bronze, 2 silver, 3 gold, 4 prismatic. */
+  style: number;
+  tier_current: number;
+  tier_total: number;
+}
+
+export interface TftUnitDto {
+  character_id: string;
+  itemNames?: string[];
+  name: string;
+  rarity: number;
+  /** Star level. */
+  tier: number;
+}
+
 export interface TftParticipantDto {
   puuid: string;
+  riotIdGameName?: string;
+  riotIdTagline?: string;
   placement: number;
   level: number;
   last_round: number;
   gold_left: number;
+  players_eliminated?: number;
   total_damage_to_players: number;
-  traits: Array<{ name: string; num_units: number; style: number; tier_current: number; tier_total: number }>;
-  units: Array<{ character_id: string; itemNames: string[]; name: string; rarity: number; tier: number }>;
+  /** Double Up teammates share this id. */
+  partner_group_id?: number;
+  traits: TftTraitDto[];
+  units: TftUnitDto[];
 }
 
 export interface TftMatchDto {
   metadata: { match_id: string; participants: string[] };
   info: {
+    /** Epoch ms at which the game ended. */
     game_datetime: number;
     game_length: number;
     queue_id?: number;

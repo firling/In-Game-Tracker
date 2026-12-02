@@ -1,10 +1,15 @@
 import { EmbedBuilder } from 'discord.js';
-import { formatDivision, formatLpChange, tierColor, tierMiniCrestUrl } from '../../domain/rank';
+import { formatDivision, formatLpChange, tierMiniCrestUrl } from '../../domain/rank';
 import type { RankDelta } from '../../domain/rank';
-import type { LeagueEntryDto, TftParticipantDto } from '../../riot/types';
-import { clamp, formatDuration, mention, riotId } from '../format';
-import { COLORS, EMOJI } from '../theme';
+import { ordinalFr, tftStageLabel } from '../../domain/tft';
+import { tftData } from '../../riot/tftData';
+import type { LeagueEntryDto, TftMatchDto, TftParticipantDto } from '../../riot/types';
+import { clamp, formatDuration, lolchessUrl, mention, riotId } from '../format';
+import type { TftBoardView } from '../render/tftBoard';
+import { EMOJI } from '../theme';
 import type { PlayerRef } from '../viewModels';
+
+export const TFT_BOARD_FILENAME = 'tft-board.png';
 
 export interface TftResultView {
   matchId: string;
@@ -13,70 +18,134 @@ export interface TftResultView {
   durationSeconds: number;
   player: PlayerRef;
   participant: TftParticipantDto;
+  match: TftMatchDto;
+  /** PUUIDs (as seen by the TFT key) of every tracked player, to highlight them in the lobby. */
+  trackedPuuids: ReadonlySet<string>;
   rankAfter: LeagueEntryDto | null;
-  rankBefore: { tier: string; rank: string; leaguePoints: number } | null;
   delta: RankDelta | null;
 }
 
+const PLACEMENT_COLORS = [0xffcf40, 0xcfd8e3, 0xd8925a, 0x2dc08d];
+
 /** Top 4 is a "win" in TFT; the palette follows that convention. */
 function placementColor(placement: number): number {
-  if (placement === 1) return 0xf4c874;
-  if (placement <= 4) return COLORS.victory;
-  return COLORS.defeat;
+  return PLACEMENT_COLORS[placement - 1] ?? 0xed4245;
 }
 
-function placementLabel(placement: number): string {
-  if (placement === 1) return '🥇 1ʳᵉ place';
-  if (placement === 2) return '🥈 2ᵉ place';
-  if (placement === 3) return '🥉 3ᵉ place';
-  return `${placement}ᵉ place`;
+function placementHeadline(placement: number): string {
+  if (placement === 1) return '👑 Top 1';
+  if (placement === 2) return '🥈 Top 2';
+  if (placement === 3) return '🥉 Top 3';
+  if (placement === 4) return '✅ Top 4';
+  return `${EMOJI.defeat} ${ordinalFr(placement)} place`;
 }
+
+const TRAIT_STYLE_EMOJI = ['', '🟫', '⬜', '🟨', '💎'];
 
 /** Only traits that actually activated, strongest first. */
-function activeTraits(participant: TftParticipantDto): string {
-  const traits = participant.traits
-    .filter((trait) => trait.tier_current > 0)
-    .sort((a, b) => b.tier_current - a.tier_current || b.num_units - a.num_units)
-    .slice(0, 6)
-    .map((trait) => `${trait.num_units} ${cleanTraitName(trait.name)}`);
-  return traits.length > 0 ? traits.join(' · ') : '—';
+export function activeTraits(participant: TftParticipantDto): TftParticipantDto['traits'] {
+  return participant.traits
+    .filter((trait) => trait.style > 0 && trait.tier_current > 0)
+    .sort((a, b) => b.style - a.style || b.num_units - a.num_units);
 }
 
-function cleanTraitName(raw: string): string {
-  // Riot prefixes trait ids with the set, e.g. "TFT14_Cyberboss".
-  const withoutSet = raw.replace(/^TFT\d*_?/i, '');
-  return withoutSet.replace(/([a-z])([A-Z])/g, '$1 $2');
+/** Strongest units first: cost, then star level. */
+export function sortedUnits(participant: TftParticipantDto): TftParticipantDto['units'] {
+  return [...participant.units].sort(
+    (a, b) =>
+      tftData.champion(b.character_id).cost - tftData.champion(a.character_id).cost ||
+      b.tier - a.tier ||
+      (b.itemNames?.length ?? 0) - (a.itemNames?.length ?? 0)
+  );
 }
 
-function topUnits(participant: TftParticipantDto): string {
-  const units = [...participant.units]
-    .sort((a, b) => b.tier - a.tier || b.rarity - a.rarity)
-    .slice(0, 6)
-    .map((unit) => `${cleanTraitName(unit.character_id)}${unit.tier > 1 ? ` ${'★'.repeat(unit.tier)}` : ''}`);
-  return units.length > 0 ? clamp(units.join(', '), 1024) : '—';
+function rankLabel(view: TftResultView): string | null {
+  if (!view.rankAfter) return null;
+  return `${formatDivision(view.rankAfter.tier, view.rankAfter.rank)} · ${view.rankAfter.leaguePoints} LP`;
 }
 
-export function tftResultEmbed(view: TftResultView): EmbedBuilder {
+/** Everything the board image needs, resolved to display names and icon URLs. */
+export function tftBoardView(view: TftResultView): TftBoardView {
+  const { participant } = view;
+  return {
+    playerName: riotId(view.player.gameName, view.player.tagLine),
+    queueName: view.queueName,
+    placement: participant.placement,
+    level: participant.level,
+    eliminatedAt: participant.placement === 1 ? null : tftStageLabel(participant.last_round),
+    durationSeconds: view.durationSeconds,
+    lpChange: view.delta?.lp ?? null,
+    rankLabel: rankLabel(view),
+    traits: activeTraits(participant).map((trait) => ({
+      ...tftData.trait(trait.name),
+      numUnits: trait.num_units,
+      style: trait.style
+    })),
+    units: sortedUnits(participant).map((unit) => {
+      const champion = tftData.champion(unit.character_id);
+      return {
+        name: champion.name,
+        cost: champion.cost,
+        iconUrl: champion.iconUrl,
+        stars: unit.tier,
+        items: (unit.itemNames ?? []).map((item) => tftData.item(item))
+      };
+    })
+  };
+}
+
+function lobbyLines(view: TftResultView): string {
+  const players = [...view.match.info.participants].sort((a, b) => a.placement - b.placement);
+  return players
+    .map((p) => {
+      const name = p.riotIdGameName ? p.riotIdGameName : 'Joueur';
+      const self = p.puuid === view.participant.puuid;
+      const tracked = view.trackedPuuids.has(p.puuid);
+      const label = self || tracked ? `**${name}**` : name;
+      return `\`${p.placement}\` ${self ? '➤ ' : ''}${label} · niv. ${p.level}`;
+    })
+    .join('\n');
+}
+
+function compositionText(participant: TftParticipantDto): string {
+  const units = sortedUnits(participant).map((unit) => {
+    const name = tftData.champion(unit.character_id).name;
+    const stars = '★'.repeat(Math.max(1, unit.tier));
+    const items = (unit.itemNames ?? []).map((item) => tftData.item(item).name);
+    return `${stars} **${name}**${items.length > 0 ? ` — ${items.join(', ')}` : ''}`;
+  });
+  return units.length > 0 ? clamp(units.join('\n'), 1024) : '—';
+}
+
+/**
+ * End-of-game TFT embed. With `withBoardImage`, the composition is shown by
+ * the attached render (see `renderTftBoard`) instead of a text field.
+ */
+export function tftResultEmbed(view: TftResultView, withBoardImage = false): EmbedBuilder {
   const { participant, player } = view;
-  const top4 = participant.placement <= 4;
+  const stage = tftStageLabel(participant.last_round);
+
+  const summary = [
+    `${mention(player.discordUserId)} termine **${ordinalFr(participant.placement)}** sur ${view.match.info.participants.length}`,
+    `Niveau ${participant.level}`,
+    participant.placement > 1 && stage ? `éliminé en ${stage}` : null
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const embed = new EmbedBuilder()
-    .setColor(view.rankAfter ? tierColor(view.rankAfter.tier) : placementColor(participant.placement))
+    .setColor(placementColor(participant.placement))
     .setAuthor({
-      name: `${top4 ? EMOJI.victory : EMOJI.defeat} ${placementLabel(participant.placement)} · ${view.queueName}`,
+      name: `${placementHeadline(participant.placement)} · ${view.queueName}`,
       iconURL: tierMiniCrestUrl(view.rankAfter?.tier)
     })
     .setTitle(riotId(player.gameName, player.tagLine))
-    .setDescription(`${mention(player.discordUserId)} a terminé une partie TFT.`)
-    .addFields(
-      { name: '🏅 Placement', value: `**${participant.placement}** / 8`, inline: true },
-      { name: '⭐ Niveau', value: `${participant.level}`, inline: true },
-      { name: `${EMOJI.duration} Durée`, value: formatDuration(view.durationSeconds), inline: true },
-      { name: '🧬 Synergies', value: clamp(activeTraits(participant), 1024), inline: false },
-      { name: '🎲 Composition', value: topUnits(participant), inline: false }
-    )
+    .setURL(lolchessUrl(player.gameName, player.tagLine, player.platform))
+    .setDescription(summary)
     .setTimestamp(view.endedAt)
-    .setFooter({ text: `${player.platform.toUpperCase()} · ${view.queueName}` });
+    .setFooter({
+      text: `${player.platform.toUpperCase()} · Set ${view.match.info.tft_set_number} · ${formatDuration(view.durationSeconds)}`
+    });
 
   if (view.rankAfter) {
     const lines = [`**${formatDivision(view.rankAfter.tier, view.rankAfter.rank)}** · ${view.rankAfter.leaguePoints} LP`];
@@ -87,5 +156,24 @@ export function tftResultEmbed(view: TftResultView): EmbedBuilder {
     embed.addFields({ name: `${EMOJI.rank} Rang`, value: lines.join('\n'), inline: true });
   }
 
+  embed.addFields(
+    { name: `${EMOJI.damage} Dégâts`, value: `${participant.total_damage_to_players}`, inline: true },
+    { name: '☠️ Éliminations', value: `${participant.players_eliminated ?? 0}`, inline: true }
+  );
+
+  const traits = activeTraits(participant)
+    .slice(0, 10)
+    .map((trait) => `${TRAIT_STYLE_EMOJI[Math.min(trait.style, 4)]} ${trait.num_units} ${tftData.trait(trait.name).name}`);
+  if (traits.length > 0) {
+    embed.addFields({ name: '🧬 Synergies', value: clamp(traits.join('  '), 1024), inline: false });
+  }
+
+  if (!withBoardImage) {
+    embed.addFields({ name: '🎲 Composition', value: compositionText(participant), inline: false });
+  }
+
+  embed.addFields({ name: '🧩 Lobby', value: clamp(lobbyLines(view), 1024), inline: false });
+
+  if (withBoardImage) embed.setImage(`attachment://${TFT_BOARD_FILENAME}`);
   return embed;
 }

@@ -8,7 +8,13 @@ import {
 import { createLogger } from '../core/logger';
 import * as accountsRepo from '../db/repositories/accounts';
 import { listPendingGames } from '../db/repositories/games';
-import { getSetting, getSettingUpdatedAt, setSetting, SETTING_RIOT_API_KEY } from '../db/repositories/settings';
+import {
+  getSetting,
+  getSettingUpdatedAt,
+  setSetting,
+  SETTING_RIOT_API_KEY,
+  SETTING_RIOT_TFT_API_KEY
+} from '../db/repositories/settings';
 import { dataDragon } from '../riot/ddragon';
 import { RiotApiError } from '../riot/http';
 import { timestamp } from '../ui/format';
@@ -51,6 +57,12 @@ export const apiKeyCommand: BotCommand = {
     .addStringOption((option) =>
       option.setName('cle').setDescription('La nouvelle clé (RGAPI-…)').setRequired(true).setMaxLength(60)
     )
+    .addStringOption((option) =>
+      option
+        .setName('jeu')
+        .setDescription('Jeu couvert par la clé (LoL par défaut)')
+        .addChoices({ name: 'League of Legends', value: 'lol' }, { name: 'TFT', value: 'tft' })
+    )
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   async execute(interaction, context) {
@@ -74,6 +86,11 @@ export const apiKeyCommand: BotCommand = {
           )
         ]
       });
+      return;
+    }
+
+    if (interaction.options.getString('jeu') === 'tft') {
+      await updateTftKey(interaction, context, key);
       return;
     }
 
@@ -111,6 +128,61 @@ export const apiKeyCommand: BotCommand = {
     });
   }
 };
+
+/**
+ * TFT keys are checked against a TFT endpoint: a League-only key is valid for
+ * account-v1 but answers 403 on every `/tft/*` route.
+ */
+async function updateTftKey(
+  interaction: ChatInputCommandInteraction,
+  context: CommandContext,
+  key: string
+): Promise<void> {
+  const previous = getSetting(SETTING_RIOT_TFT_API_KEY);
+  context.tftApi.setDedicatedKey(key);
+
+  const probe = accountsRepo.listAccounts()[0] ?? { gameName: 'Faker', tagLine: 'KR1' };
+  try {
+    if (!(await context.tftApi.probeAccess(probe))) {
+      context.tftApi.restore(previous);
+      await interaction.editReply({
+        embeds: [
+          errorEmbed(
+            'Clé sans accès TFT',
+            'Riot refuse cette clé sur les endpoints TFT. Une clé enregistrée pour League of Legends ' +
+              'ne couvre pas TFT : il faut une clé de développement ou un produit enregistré pour TFT.'
+          )
+        ]
+      });
+      return;
+    }
+  } catch (error) {
+    if (error instanceof RiotApiError && error.status === 401) {
+      context.tftApi.restore(previous);
+      await interaction.editReply({
+        embeds: [errorEmbed('Clé refusée', 'Riot a rejeté cette clé. L’ancienne configuration reste active.')]
+      });
+      return;
+    }
+    log.warn('Validation de la clé TFT non concluante, clé acceptée quand même', { error: String(error) });
+  }
+
+  setSetting(SETTING_RIOT_TFT_API_KEY, key);
+  log.info('Clé API TFT renouvelée', { par: interaction.user.id });
+
+  await interaction.editReply({
+    embeds: [
+      new EmbedBuilder()
+        .setColor(COLORS.victory)
+        .setTitle('Clé TFT mise à jour')
+        .setDescription(
+          'Le suivi TFT utilise désormais cette clé (enregistrée en base). Les comptes sont ' +
+            're-résolus automatiquement au prochain cycle.' +
+            (context.config.tft.enabled ? '' : '\n\n⚠️ Le suivi TFT est désactivé : passe `TFT_ENABLED=true`.')
+        )
+    ]
+  });
+}
 
 export const statusCommand: BotCommand = {
   data: new SlashCommandBuilder()
@@ -153,7 +225,9 @@ export const statusCommand: BotCommand = {
           name: 'Services',
           value: [
             `Data Dragon : ${dataDragon.ready ? `✅ ${dataDragon.currentVersion}` : '⚠️ indisponible'}`,
-            `TFT : ${context.config.tft.enabled ? '✅ activé' : '⏸️ désactivé'}`,
+            `TFT : ${context.config.tft.enabled ? '✅ activé' : '⏸️ désactivé'} · ${
+              context.tftApi.usesDedicatedKey ? 'clé dédiée' : 'clé LoL partagée'
+            }`,
             `Récap : ${context.config.recap.enabled ? `✅ ${context.config.recap.cron}` : '⏸️ désactivé'}`
           ].join('\n'),
           inline: false

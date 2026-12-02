@@ -138,5 +138,14 @@ export const MIGRATIONS: readonly Migration[] = [
       UPDATE accounts SET registered_by = discord_user_id WHERE registered_by IS NULL;
       CREATE INDEX idx_accounts_registered_by ON accounts(registered_by);
     `
+  },
+  {
+    version: 4,
+    name: 'account_tft_puuid',
+    sql: `
+      -- PUUIDs are encrypted per API key. TFT may run on its own key, so it
+      -- keeps its own copy, resolved from the Riot ID and reset on key change.
+      ALTER TABLE accounts ADD COLUMN tft_puuid TEXT;
+    `
   }
 ];

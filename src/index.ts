@@ -11,7 +11,12 @@ import { assertConfigValid, config, ConfigError } from './config';
 import { configureLogger, createLogger } from './core/logger';
 import { commandRegistry, COMMANDS, type CommandContext } from './commands';
 import { closeDatabase, initDatabase } from './db';
-import { getSetting, setSetting, SETTING_RIOT_API_KEY } from './db/repositories/settings';
+import {
+  getSetting,
+  setSetting,
+  SETTING_RIOT_API_KEY,
+  SETTING_RIOT_TFT_API_KEY
+} from './db/repositories/settings';
 import { dataDragon } from './riot/ddragon';
 import { RiotHttpClient } from './riot/http';
 import { LeagueApi } from './riot/leagueApi';
@@ -46,7 +51,15 @@ async function main(): Promise<void> {
 
   const http = new RiotHttpClient(activeKey, config.riot.keyTier);
   const api = new LeagueApi(http, config.riot.platform, config.riot.region);
-  const tftApi = new TftApi(http, config.riot.platform, config.riot.region);
+  const storedTftKey = getSetting(SETTING_RIOT_TFT_API_KEY);
+  if (!storedTftKey && config.riot.tftApiKey) setSetting(SETTING_RIOT_TFT_API_KEY, config.riot.tftApiKey);
+  const tftApi = new TftApi(
+    http,
+    config.riot.keyTier,
+    config.riot.platform,
+    config.riot.region,
+    storedTftKey ?? config.riot.tftApiKey
+  );
 
   await dataDragon.initialize().catch((error) => {
     log.warn('Data Dragon indisponible au démarrage — noms et icônes dégradés', { error: String(error) });
@@ -73,7 +86,7 @@ async function main(): Promise<void> {
     maxAccountsPerCycle: config.tracking.maxAccountsPerCycle
   });
 
-  const context: CommandContext = { config, api, http, recap, startedAt: Date.now() };
+  const context: CommandContext = { config, api, http, tftApi, recap, startedAt: Date.now() };
 
   const health = new HealthServer(config.health.port, () => {
     const discordReady = client.isReady();

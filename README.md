@@ -107,6 +107,7 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Les 
 | `RIOT_KEY_TIER` | `development` | Budget **initial** du limiteur. Corrigé automatiquement dès la première réponse de Riot. |
 | `TRACKING_INTERVAL` | `60` | Secondes entre deux vérifications. |
 | `TFT_ENABLED` | `false` | Active le suivi TFT. |
+| `RIOT_TFT_API_KEY` | — | Clé dédiée TFT. Une clé enregistrée pour LoL répond 403 sur TFT ; modifiable à chaud avec `/apikey jeu:TFT`. |
 | `DAILY_RECAP_CRON` | `0 8 * * *` | Horaire du récap quotidien. |
 | `ADMIN_USER_IDS` | — | IDs autorisés sur `/apikey` et `/status`, en plus des administrateurs du serveur. |
 | `HEALTH_PORT` | `3000` | Endpoint `/health`. `0` pour le désactiver. |

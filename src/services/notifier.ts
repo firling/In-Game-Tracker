@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ChannelType,
   Client,
@@ -58,13 +59,14 @@ export class Notifier {
 
   async send(
     embed: EmbedBuilder,
-    components: ActionRowBuilder<ButtonBuilder>[] = []
+    components: ActionRowBuilder<ButtonBuilder>[] = [],
+    files: AttachmentBuilder[] = []
   ): Promise<boolean> {
     const channel = await this.resolveChannel();
     if (!channel || !channel.isSendable()) return false;
 
     try {
-      await channel.send({ embeds: [embed], components });
+      await channel.send({ embeds: [embed], components, files });
       return true;
     } catch (error) {
       log.error('Échec d’envoi du message', { channelId: this.channelId, error: String(error) });

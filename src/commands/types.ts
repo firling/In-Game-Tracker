@@ -9,12 +9,14 @@ import type {
 import type { AppConfig } from '../config';
 import type { LeagueApi } from '../riot/leagueApi';
 import type { RiotHttpClient } from '../riot/http';
+import type { TftApi } from '../riot/tftApi';
 import type { RecapService } from '../services/recap';
 
 export interface CommandContext {
   config: AppConfig;
   api: LeagueApi;
   http: RiotHttpClient;
+  tftApi: TftApi;
   recap: RecapService;
   startedAt: number;
 }

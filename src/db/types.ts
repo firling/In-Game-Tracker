@@ -6,6 +6,8 @@ export interface Account {
   gameName: string;
   tagLine: string;
   puuid: string;
+  /** PUUID as encrypted for the TFT key; null until resolved. */
+  tftPuuid: string | null;
   platform: string;
   /** Discord user who ran /register; equals discordUserId for self-registration. */
   registeredBy: string;

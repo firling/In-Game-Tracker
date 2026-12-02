@@ -6,6 +6,8 @@ import { gameEndEmbed, gameStartEmbed } from './game';
 import { leaderboardEmbed } from './leaderboard';
 import { recapEmbed } from './recap';
 import { historyEmbed } from './history';
+import { tftBoardView, tftResultEmbed, type TftResultView } from './tft';
+import type { TftMatchDto, TftParticipantDto } from '../../riot/types';
 import type { FinishedGameView, LiveGameView, PlayerRef } from '../viewModels';
 import type { Account, TrackedGame } from '../../db/types';
 
@@ -262,6 +264,7 @@ describe('list embeds', () => {
       gameName: `Joueur${index}`,
       tagLine: 'EUW',
       puuid: `p${index}`,
+      tftPuuid: null,
       platform: 'euw1',
       registeredBy: `10000000000000${index.toString().padStart(3, '0')}`,
       createdAt: Date.now()
@@ -330,5 +333,76 @@ describe('list embeds', () => {
 
   it('handles an empty history', () => {
     assertWithinDiscordLimits(historyEmbed([], 'Joueur', false));
+  });
+});
+
+describe('tft embed', () => {
+  function participant(index: number): TftParticipantDto {
+    return {
+      puuid: `tft-${index}`,
+      riotIdGameName: `Joueur avec un nom très long ${index}`,
+      riotIdTagline: 'EUW',
+      placement: index + 1,
+      level: 9,
+      last_round: 30 - index,
+      gold_left: 3,
+      players_eliminated: 1,
+      total_damage_to_players: 120,
+      traits: Array.from({ length: 14 }, (_, t) => ({
+        name: `TFT17_Trait${t}`,
+        num_units: 4,
+        style: (t % 4) + 1,
+        tier_current: 1,
+        tier_total: 3
+      })),
+      units: Array.from({ length: 12 }, (_, u) => ({
+        character_id: `TFT17_Champion${u}`,
+        itemNames: ['TFT_Item_InfinityEdge', 'TFT_Item_RabadonsDeathcap', 'TFT_Item_Bloodthirster'],
+        name: '',
+        rarity: u % 5,
+        tier: (u % 3) + 1
+      }))
+    };
+  }
+
+  function view(placement: number): TftResultView {
+    const participants = Array.from({ length: 8 }, (_, i) => participant(i));
+    const match: TftMatchDto = {
+      metadata: { match_id: 'EUW1_1', participants: participants.map((p) => p.puuid) },
+      info: { game_datetime: Date.now(), game_length: 2100, queue_id: 1100, tft_set_number: 17, participants }
+    };
+    return {
+      matchId: 'EUW1_1',
+      queueName: 'TFT Classée',
+      endedAt: Date.now(),
+      durationSeconds: 2100,
+      player: player(0),
+      participant: participants[placement - 1],
+      match,
+      trackedPuuids: new Set(['tft-2']),
+      rankAfter: entry({ queueType: 'RANKED_TFT' }),
+      delta: rankDelta({ tier: 'GOLD', rank: 'II', leaguePoints: 10 }, { tier: 'GOLD', rank: 'II', leaguePoints: 52 })
+    };
+  }
+
+  it('stays within Discord limits, with and without the board image', () => {
+    for (const placement of [1, 4, 8]) {
+      assertWithinDiscordLimits(tftResultEmbed(view(placement), true));
+      assertWithinDiscordLimits(tftResultEmbed(view(placement), false));
+    }
+  });
+
+  it('references the attached board only when rendered', () => {
+    assert.equal(tftResultEmbed(view(1), true).toJSON().image?.url, 'attachment://tft-board.png');
+    assert.equal(tftResultEmbed(view(1), false).toJSON().image, undefined);
+  });
+
+  it('builds a board view with the elimination stage and LP swing', () => {
+    const board = tftBoardView(view(3));
+    assert.equal(board.placement, 3);
+    assert.equal(board.eliminatedAt, '5-3');
+    assert.equal(board.lpChange, 42);
+    assert.equal(board.units.length, 12);
+    assert.equal(board.units[0].items.length, 3);
   });
 });

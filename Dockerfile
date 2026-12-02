@@ -26,6 +26,9 @@ ENV NODE_ENV=production \
     HEALTH_PORT=3000
 WORKDIR /app
 
+# The TFT board is rendered server-side: slim images ship without any font.
+RUN apt-get update  && apt-get install -y --no-install-recommends fonts-dejavu-core  && rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /app/data && chown -R node:node /app
 
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules

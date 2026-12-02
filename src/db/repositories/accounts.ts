@@ -8,6 +8,7 @@ interface AccountRow {
   game_name: string;
   tag_line: string;
   puuid: string;
+  tft_puuid: string | null;
   platform: string;
   registered_by: string | null;
   created_at: number;
@@ -20,6 +21,7 @@ function toAccount(row: AccountRow): Account {
     gameName: row.game_name,
     tagLine: row.tag_line,
     puuid: row.puuid,
+    tftPuuid: row.tft_puuid,
     platform: row.platform,
     registeredBy: row.registered_by ?? row.discord_user_id,
     createdAt: row.created_at
@@ -129,6 +131,15 @@ export function listAccounts(): Account[] {
 
 export function countForUser(discordUserId: string): number {
   return (stmts().countByUser.get(discordUserId) as { total: number }).total;
+}
+
+export function setTftPuuid(id: number, tftPuuid: string | null): void {
+  getDatabase().prepare('UPDATE accounts SET tft_puuid = ? WHERE id = ?').run(tftPuuid, id);
+}
+
+/** A new TFT key encrypts PUUIDs differently: every cached one is now stale. */
+export function clearTftPuuids(): void {
+  getDatabase().prepare('UPDATE accounts SET tft_puuid = NULL').run();
 }
 
 /** Riot IDs are renameable; keep our copy in sync when we notice a change. */
