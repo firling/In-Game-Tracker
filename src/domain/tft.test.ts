@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ordinalFr, tftCostFromRarity, tftStageLabel } from './tft';
+import { ordinalFr, tftCostFromRarity, tftRarityScale, tftStageLabel } from './tft';
 
 describe('tftStageLabel', () => {
   it('maps stage 1 rounds', () => {
@@ -29,11 +29,26 @@ describe('ordinalFr', () => {
 });
 
 describe('tftCostFromRarity', () => {
-  it('maps Riot rarity tiers to gold cost', () => {
-    assert.deepEqual([0, 1, 2, 4, 6].map(tftCostFromRarity), [1, 2, 3, 4, 5]);
+  it('maps the sparse scale of older sets', () => {
+    assert.deepEqual([0, 1, 2, 4, 6].map((r) => tftCostFromRarity(r, 'sparse')), [1, 2, 3, 4, 5]);
+  });
+
+  it('maps the contiguous scale of the new client', () => {
+    assert.deepEqual([0, 1, 2, 3, 4].map((r) => tftCostFromRarity(r, 'contiguous')), [1, 2, 3, 4, 5]);
   });
 
   it('defaults to 1 when missing', () => {
-    assert.equal(tftCostFromRarity(undefined), 1);
+    assert.equal(tftCostFromRarity(undefined, 'sparse'), 1);
+  });
+});
+
+describe('tftRarityScale', () => {
+  it('detects the contiguous scale from a rarity 3', () => {
+    assert.equal(tftRarityScale([0, 1, 2, 3, 4]), 'contiguous');
+  });
+
+  it('detects the sparse scale from a rarity 6 or the absence of 3', () => {
+    assert.equal(tftRarityScale([0, 2, 4, 6]), 'sparse');
+    assert.equal(tftRarityScale([0, 1, 2, 4]), 'sparse');
   });
 });

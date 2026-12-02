@@ -15,12 +15,33 @@ export function ordinalFr(placement: number): string {
 }
 
 /**
- * Gold cost from a match unit's `rarity`. Riot skips values between tiers
- * (0, 1, 2, 4, 6 for 1- to 5-cost), and this stays valid on sets whose static
- * data is not published yet.
+ * How a match numbers unit `rarity`. Older sets skip values (0, 1, 2, 4, 6 for
+ * 1- to 5-cost); the newer client counts without gaps (0–4).
  */
-export function tftCostFromRarity(rarity: number | null | undefined): number {
-  const costs = [1, 2, 3, 4, 4, 5, 5, 6, 6];
+export type TftRarityScale = 'sparse' | 'contiguous';
+
+/**
+ * Detects the scale from every unit in the lobby: a 6 only exists on the
+ * sparse scale, and a 3 only on the contiguous one (4-cost units are on nearly
+ * every end-of-game board, so one of the two shows up).
+ */
+export function tftRarityScale(rarities: Iterable<number>): TftRarityScale {
+  let sawThree = false;
+  for (const rarity of rarities) {
+    if (rarity >= 6) return 'sparse';
+    if (rarity === 3) sawThree = true;
+  }
+  return sawThree ? 'contiguous' : 'sparse';
+}
+
+const SPARSE_COSTS = [1, 2, 3, 4, 4, 5, 5, 6, 6];
+
+/**
+ * Gold cost from a match unit's `rarity`. Independent of static data, so it
+ * stays valid on sets CommunityDragon has not published yet.
+ */
+export function tftCostFromRarity(rarity: number | null | undefined, scale: TftRarityScale): number {
   if (rarity === null || rarity === undefined || rarity < 0) return 1;
-  return costs[Math.min(rarity, costs.length - 1)];
+  if (scale === 'contiguous') return rarity + 1;
+  return SPARSE_COSTS[Math.min(rarity, SPARSE_COSTS.length - 1)];
 }

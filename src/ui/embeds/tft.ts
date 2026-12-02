@@ -1,7 +1,7 @@
 import { EmbedBuilder } from 'discord.js';
 import { formatDivision, formatLpChange, tierMiniCrestUrl } from '../../domain/rank';
 import type { RankDelta } from '../../domain/rank';
-import { ordinalFr, tftCostFromRarity, tftStageLabel } from '../../domain/tft';
+import { ordinalFr, tftCostFromRarity, tftRarityScale, tftStageLabel, type TftRarityScale } from '../../domain/tft';
 import { tftData } from '../../riot/tftData';
 import type { LeagueEntryDto, TftMatchDto, TftParticipantDto } from '../../riot/types';
 import { clamp, formatDuration, lolchessUrl, mention, riotId } from '../format';
@@ -50,10 +50,15 @@ export function activeTraits(participant: TftParticipantDto): TftParticipantDto[
 }
 
 /** Strongest units first: cost, then star level. */
-export function sortedUnits(participant: TftParticipantDto): TftParticipantDto['units'] {
+/** The rarity scale is a property of the match, so it is read from the whole lobby. */
+export function rarityScaleOf(match: TftMatchDto): TftRarityScale {
+  return tftRarityScale(match.info.participants.flatMap((p) => p.units.map((unit) => unit.rarity)));
+}
+
+export function sortedUnits(participant: TftParticipantDto, scale: TftRarityScale): TftParticipantDto['units'] {
   return [...participant.units].sort(
     (a, b) =>
-      tftCostFromRarity(b.rarity) - tftCostFromRarity(a.rarity) ||
+      tftCostFromRarity(b.rarity, scale) - tftCostFromRarity(a.rarity, scale) ||
       b.tier - a.tier ||
       (b.itemNames?.length ?? 0) - (a.itemNames?.length ?? 0)
   );
@@ -67,6 +72,7 @@ function rankLabel(view: TftResultView): string | null {
 /** Everything the board image needs, resolved to display names and icon URLs. */
 export function tftBoardView(view: TftResultView): TftBoardView {
   const { participant } = view;
+  const scale = rarityScaleOf(view.match);
   return {
     playerName: riotId(view.player.gameName, view.player.tagLine),
     queueName: view.queueName,
@@ -81,11 +87,11 @@ export function tftBoardView(view: TftResultView): TftBoardView {
       numUnits: trait.num_units,
       style: trait.style
     })),
-    units: sortedUnits(participant).map((unit) => {
+    units: sortedUnits(participant, scale).map((unit) => {
       const champion = tftData.champion(unit.character_id);
       return {
         name: champion.name,
-        cost: tftCostFromRarity(unit.rarity),
+        cost: tftCostFromRarity(unit.rarity, scale),
         iconUrl: champion.iconUrl,
         stars: unit.tier,
         items: (unit.itemNames ?? []).map((item) => tftData.item(item))
@@ -107,8 +113,8 @@ function lobbyColumns(view: TftResultView): [string, string] {
   return [lines.slice(0, half).join('\n') || '—', lines.slice(half).join('\n') || '—'];
 }
 
-function compositionText(participant: TftParticipantDto): string {
-  const units = sortedUnits(participant).map((unit) => {
+function compositionText(participant: TftParticipantDto, scale: TftRarityScale): string {
+  const units = sortedUnits(participant, scale).map((unit) => {
     const name = tftData.champion(unit.character_id).name;
     const stars = '★'.repeat(Math.max(1, unit.tier));
     const items = (unit.itemNames ?? []).map((item) => tftData.item(item).name);
@@ -172,7 +178,7 @@ export function tftResultEmbed(view: TftResultView, withBoardImage = false): Emb
     if (traits.length > 0) {
       embed.addFields({ name: '🧬 Synergies', value: clamp(traits.join('  '), 1024), inline: false });
     }
-    embed.addFields({ name: '🎲 Composition', value: compositionText(participant), inline: false });
+    embed.addFields({ name: '🎲 Composition', value: compositionText(participant, rarityScaleOf(view.match)), inline: false });
   }
 
   const [top, bottom] = lobbyColumns(view);
