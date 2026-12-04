@@ -1,6 +1,6 @@
 import { SlashCommandBuilder } from 'discord.js';
 import { createLogger } from '../core/logger';
-import { recapEmbed } from '../ui/embeds/recap';
+import { recapEmbed, tftRecapEmbed } from '../ui/embeds/recap';
 import { riotErrorEmbed } from './register';
 import type { BotCommand } from './types';
 
@@ -25,6 +25,12 @@ export const recapCommand: BotCommand = {
           { name: '7 jours', value: 'week' },
           { name: '30 jours', value: 'month' }
         )
+    )
+    .addStringOption((option) =>
+      option
+        .setName('jeu')
+        .setDescription('League of Legends (Solo/Duo) ou TFT classé')
+        .addChoices({ name: 'League of Legends', value: 'lol' }, { name: 'TFT', value: 'tft' })
     ),
 
   async execute(interaction, context) {
@@ -33,6 +39,11 @@ export const recapCommand: BotCommand = {
     const period = PERIODS[interaction.options.getString('periode') ?? 'day'] ?? PERIODS.day;
 
     try {
+      if (interaction.options.getString('jeu') === 'tft') {
+        const rows = await context.tftRecap.collect(period.ms);
+        await interaction.editReply({ embeds: [tftRecapEmbed(rows, period.label)] });
+        return;
+      }
       const rows = await context.recap.collect(period.ms);
       await interaction.editReply({ embeds: [recapEmbed(rows, period.label)] });
     } catch (error) {

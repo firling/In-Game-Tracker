@@ -1,12 +1,12 @@
 import { EmbedBuilder } from 'discord.js';
-import { formatDivision, formatLpChange, tierMiniCrestUrl } from '../../domain/rank';
+import { formatDivision, formatLpChange, tierColor, tierMiniCrestUrl } from '../../domain/rank';
 import type { RankDelta } from '../../domain/rank';
 import { ordinalFr, tftCostFromRarity, tftRarityScale, tftStageLabel, type TftRarityScale } from '../../domain/tft';
 import { tftData } from '../../riot/tftData';
 import type { LeagueEntryDto, TftMatchDto, TftParticipantDto } from '../../riot/types';
-import { clamp, formatDuration, lolchessUrl, mention, riotId } from '../format';
+import { clamp, formatDuration, lolchessUrl, mention, riotId, timestamp } from '../format';
 import type { TftBoardView } from '../render/tftBoard';
-import { BLANK, EMOJI } from '../theme';
+import { BLANK, COLORS, EMOJI } from '../theme';
 import type { PlayerRef } from '../viewModels';
 
 export const TFT_BOARD_FILENAME = 'tft-board.png';
@@ -189,4 +189,49 @@ export function tftResultEmbed(view: TftResultView, withBoardImage = false): Emb
 
   if (withBoardImage) embed.setImage(`attachment://${TFT_BOARD_FILENAME}`);
   return embed;
+}
+
+export interface TftStartView {
+  queueName: string;
+  startedAt: number;
+  players: Array<{
+    player: PlayerRef;
+    rank: { tier: string; rank: string; leaguePoints: number } | null;
+  }>;
+}
+
+function rankText(rank: TftStartView['players'][number]['rank']): string {
+  return rank ? `${formatDivision(rank.tier, rank.rank)} · ${rank.leaguePoints} LP` : 'Non classé';
+}
+
+/** Ranked game kickoff: one message per lobby, however many tracked players are in it. */
+export function tftStartEmbed(view: TftStartView): EmbedBuilder {
+  const [first] = view.players;
+  const embed = new EmbedBuilder()
+    .setTimestamp(view.startedAt)
+    .setFooter({ text: `${first.player.platform.toUpperCase()} · Bonne chance !` });
+
+  if (view.players.length === 1) {
+    const { player, rank } = first;
+    return embed
+      .setColor(rank ? tierColor(rank.tier) : COLORS.live)
+      .setAuthor({ name: `${EMOJI.live} En partie · ${view.queueName}`, iconURL: tierMiniCrestUrl(rank?.tier) })
+      .setTitle(riotId(player.gameName, player.tagLine))
+      .setURL(lolchessUrl(player.gameName, player.tagLine, player.platform))
+      .setDescription(`${mention(player.discordUserId)} lance une partie **${view.queueName}**.`)
+      .addFields(
+        { name: `${EMOJI.rank} Rang`, value: rankText(rank), inline: true },
+        { name: `${EMOJI.duration} Début`, value: timestamp(view.startedAt), inline: true }
+      );
+  }
+
+  const lines = view.players.map(
+    ({ player, rank }) => `${mention(player.discordUserId)} · **${player.gameName}** · ${rankText(rank)}`
+  );
+  return embed
+    .setColor(COLORS.live)
+    .setAuthor({ name: `${EMOJI.live} En partie · ${view.queueName}` })
+    .setTitle(`${EMOJI.duo} ${view.players.length} joueurs dans le même lobby`)
+    .setDescription(clamp(lines.join('\n'), 4000))
+    .addFields({ name: `${EMOJI.duration} Début`, value: timestamp(view.startedAt), inline: true });
 }

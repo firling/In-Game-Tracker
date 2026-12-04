@@ -5,6 +5,7 @@ import { dataDragon } from './ddragon';
 const log = createLogger('tft:data');
 
 const CDRAGON = 'https://raw.communitydragon.org/latest';
+const DDRAGON = 'https://ddragon.leagueoflegends.com';
 const REFRESH_INTERVAL_MS = 12 * 60 * 60 * 1000;
 
 export interface TftNamedAsset {
@@ -28,6 +29,10 @@ interface CdragonNamed {
 interface CdragonTftData {
   items: CdragonNamed[];
   sets: Record<string, { champions: CdragonChampion[]; traits: CdragonNamed[] }>;
+}
+
+interface DdragonTftFile {
+  data: Record<string, { id: string; name: string; image: { full: string; icon?: string } }>;
 }
 
 interface AssetIndex {
@@ -88,11 +93,11 @@ const UNIQUE_TRAIT = /_(Unique|Superstar)Trait$/i;
 const EMBLEM = /_Emblem$|EmblemItem$/i;
 
 /**
- * TFT static data (champion, trait and item names + icons) from CommunityDragon.
+ * TFT static data (champion, trait and item names + icons).
  *
- * Riot's match payload only carries internal ids (`TFT17_Jinx`,
- * `TFT_Item_InfinityEdge`). Exact ids are looked up first. A set CommunityDragon
- * has not extracted yet (e.g. the `DA_*19` ids of the new client) falls back to
+ * Riot's match payload only carries internal ids (`DA_Braum19`,
+ * `TFT_Item_InfinityEdge`). Exact ids are looked up in Data Dragon's TFT files
+ * (live set) and CommunityDragon (every set). An id neither knows yet falls back to
  * the English name hidden in the id, matched against every known set — items
  * and many traits are reused across sets — then to Data Dragon for champions,
  * which are always League champions. Failures are non-fatal.
@@ -137,15 +142,73 @@ class TftDataService {
   }
 
   private async load(): Promise<void> {
+    const champions = emptyIndex();
+    const traits = emptyIndex();
+    const items = emptyIndex();
+
+    try {
+      await this.loadCommunityDragon(champions, traits, items);
+    } catch (error) {
+      log.warn('CommunityDragon indisponible — seules les données officielles du set courant sont chargées', {
+        error: String(error)
+      });
+    }
+    // Riot's own data for the live set wins over CommunityDragon's extraction,
+    // which lags behind new sets (and missed set 19's `DA_*` ids entirely).
+    await this.loadOfficial(champions, traits, items);
+
+    if (items.byApiName.size === 0) throw new Error('Aucune donnée TFT chargée');
+    this.champions = champions;
+    this.traits = traits;
+    this.items = items;
+    log.info('Données TFT chargées', {
+      champions: champions.byApiName.size,
+      traits: traits.byApiName.size,
+      items: items.byApiName.size
+    });
+  }
+
+  /** Data Dragon's `tft-*.json`: the live set only, but always up to date. */
+  private async loadOfficial(champions: AssetIndex, traits: AssetIndex, items: AssetIndex): Promise<void> {
+    try {
+      const { data: versions } = await axios.get<string[]>(`${DDRAGON}/api/versions.json`, { timeout: 10_000 });
+      const version = versions[0];
+      const fetchFile = (name: string) =>
+        axios
+          .get<DdragonTftFile>(`${DDRAGON}/cdn/${version}/data/fr_FR/${name}.json`, { timeout: 15_000 })
+          .then((response) => Object.values(response.data.data));
+
+      const [championList, traitList, itemList] = await Promise.all([
+        fetchFile('tft-champion'),
+        fetchFile('tft-trait'),
+        fetchFile('tft-item')
+      ]);
+      const image = (group: string, file: string) => `${DDRAGON}/cdn/${version}/img/${group}/${file}`;
+      for (const entry of championList) {
+        champions.byApiName.set(entry.id.toLowerCase(), {
+          name: entry.name,
+          iconUrl: image('tft-champion', entry.image.icon ?? entry.image.full)
+        });
+      }
+      for (const entry of traitList) {
+        traits.byApiName.set(entry.id.toLowerCase(), { name: entry.name, iconUrl: image('tft-trait', entry.image.full) });
+      }
+      for (const entry of itemList) {
+        items.byApiName.set(entry.id.toLowerCase(), { name: entry.name, iconUrl: image('tft-item', entry.image.full) });
+      }
+      log.info('Données TFT officielles chargées', { version, champions: championList.length, traits: traitList.length });
+    } catch (error) {
+      log.warn('Données TFT de Data Dragon indisponibles', { error: String(error) });
+    }
+  }
+
+  /** Every set CommunityDragon extracted: names, artwork, and English names for fallbacks. */
+  private async loadCommunityDragon(champions: AssetIndex, traits: AssetIndex, items: AssetIndex): Promise<void> {
     // English names only serve as a join key; fetched first and dropped so the
     // two ~25 MB payloads are never held at the same time.
     const english = await this.fetchEnglishNames();
     const response = await axios.get<CdragonTftData>(`${CDRAGON}/cdragon/tft/fr_fr.json`, { timeout: 60_000 });
     const data = response.data;
-
-    const champions = emptyIndex();
-    const traits = emptyIndex();
-    const items = emptyIndex();
 
     const add = (index: AssetIndex, apiName: string, asset: TftNamedAsset) => {
       index.byApiName.set(apiName.toLowerCase(), asset);
@@ -170,15 +233,6 @@ class TftDataService {
     for (const item of data.items) {
       add(items, item.apiName, { name: item.name, iconUrl: cdragonAssetUrl(item.icon) });
     }
-
-    this.champions = champions;
-    this.traits = traits;
-    this.items = items;
-    log.info('Données TFT chargées', {
-      champions: champions.byApiName.size,
-      traits: traits.byApiName.size,
-      items: items.byApiName.size
-    });
   }
 
   private async fetchEnglishNames(): Promise<Map<string, string>> {

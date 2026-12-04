@@ -51,15 +51,17 @@ export interface ClimbRow {
   lpChange: number;
   wins: number;
   losses: number;
+  /** Replaces the "xV yD" record, e.g. for TFT where placements matter instead. */
+  summary?: string;
 }
 
 /** Ranks players by LP gained over a window rather than by absolute rank. */
-export function climbLeaderboardEmbed(rows: ClimbRow[], periodLabel: string): EmbedBuilder {
+export function climbLeaderboardEmbed(rows: ClimbRow[], periodLabel: string, gameLabel = ''): EmbedBuilder {
   const sorted = [...rows].sort((a, b) => b.lpChange - a.lpChange);
 
   const embed = new EmbedBuilder()
     .setColor(COLORS.recap)
-    .setTitle(`${EMOJI.up} Progression — ${periodLabel}`)
+    .setTitle(`${EMOJI.up} Progression${gameLabel ? ` ${gameLabel}` : ''} — ${periodLabel}`)
     .setTimestamp();
 
   if (sorted.length === 0) {
@@ -70,7 +72,7 @@ export function climbLeaderboardEmbed(rows: ClimbRow[], periodLabel: string): Em
   const lines = sorted.slice(0, 25).map((row, index) => {
     const trend = row.lpChange > 0 ? EMOJI.up : row.lpChange < 0 ? EMOJI.down : EMOJI.flat;
     return (
-      `${medal(index)} ${trend} **${formatLpChange(row.lpChange)}** · ${row.wins}V ${row.losses}D\n` +
+      `${medal(index)} ${trend} **${formatLpChange(row.lpChange)}** · ${row.summary ?? `${row.wins}V ${row.losses}D`}\n` +
       `⠀⠀${riotId(row.account.gameName, row.account.tagLine)} — ${mention(row.account.discordUserId)}`
     );
   });

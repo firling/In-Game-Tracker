@@ -4,7 +4,7 @@ import { createLogger } from '../core/logger';
 import * as accountsRepo from '../db/repositories/accounts';
 import { statsSince } from '../db/repositories/games';
 import { pruneSnapshots } from '../db/repositories/snapshots';
-import { TRACKED_QUEUES } from '../riot/constants';
+import { QUEUE_RANKED_SOLO } from '../riot/constants';
 import type { LeagueApi } from '../riot/leagueApi';
 import type { LeagueEntryDto } from '../riot/types';
 import { recapEmbed, type RecapRow } from '../ui/embeds/recap';
@@ -63,7 +63,9 @@ export class RecapService {
   /** Builds the recap rows for a window; shared by the cron job and /recap. */
   async collect(windowMs: number): Promise<RecapRow[]> {
     const since = Date.now() - windowMs;
-    const stats = statsSince(since, TRACKED_QUEUES);
+    // Solo/Duo only: the rank shown is the Solo/Duo one, so Flex LP summed in
+    // would show gains the displayed rank never reflects.
+    const stats = statsSince(since, [QUEUE_RANKED_SOLO]);
     if (stats.length === 0) return [];
 
     const results = await mapWithConcurrency(stats, 3, async (row): Promise<RecapRow | null> => {

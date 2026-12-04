@@ -45,12 +45,8 @@ export const QUEUE_TFT_NORMAL = 1090;
 export const QUEUE_TFT_RANKED = 1100;
 export const QUEUE_TFT_HYPER_ROLL = 1130;
 export const QUEUE_TFT_DOUBLE_UP = 1160;
-export const TRACKED_TFT_QUEUES: readonly number[] = [
-  QUEUE_TFT_NORMAL,
-  QUEUE_TFT_RANKED,
-  QUEUE_TFT_HYPER_ROLL,
-  QUEUE_TFT_DOUBLE_UP
-];
+/** Only queues that move LP: normals and Hyper Roll are recorded silently. */
+export const TRACKED_TFT_QUEUES: readonly number[] = [QUEUE_TFT_RANKED, QUEUE_TFT_DOUBLE_UP];
 
 /**
  * League entry backing a TFT queue's LP. Hyper Roll is rated, not tiered, and

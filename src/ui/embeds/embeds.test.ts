@@ -6,7 +6,7 @@ import { gameEndEmbed, gameStartEmbed } from './game';
 import { leaderboardEmbed } from './leaderboard';
 import { recapEmbed } from './recap';
 import { historyEmbed } from './history';
-import { tftBoardView, tftResultEmbed, type TftResultView } from './tft';
+import { tftBoardView, tftResultEmbed, tftStartEmbed, type TftResultView } from './tft';
 import type { TftMatchDto, TftParticipantDto } from '../../riot/types';
 import type { FinishedGameView, LiveGameView, PlayerRef } from '../viewModels';
 import type { Account, TrackedGame } from '../../db/types';
@@ -404,5 +404,27 @@ describe('tft embed', () => {
     assert.equal(board.lpChange, 42);
     assert.equal(board.units.length, 12);
     assert.equal(board.units[0].items.length, 3);
+  });
+});
+
+describe('tft start embed', () => {
+  it('announces a solo player with their rank', () => {
+    const embed = tftStartEmbed({
+      queueName: 'TFT Classée',
+      startedAt: Date.now(),
+      players: [{ player: player(0), rank: { tier: 'GOLD', rank: 'II', leaguePoints: 40 } }]
+    });
+    assertWithinDiscordLimits(embed);
+    assert.match(embed.toJSON().description ?? '', /lance une partie/);
+  });
+
+  it('groups a shared lobby into one message', () => {
+    const embed = tftStartEmbed({
+      queueName: 'TFT Classée',
+      startedAt: Date.now(),
+      players: [0, 1, 2].map((index) => ({ player: player(index), rank: null }))
+    });
+    assertWithinDiscordLimits(embed);
+    assert.match(embed.toJSON().title ?? '', /3 joueurs/);
   });
 });

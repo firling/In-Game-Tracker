@@ -5,7 +5,7 @@ import type { Account } from '../db/types';
 import type { Platform, RegionalRoute } from './constants';
 import { RiotApiError, RiotHttpClient } from './http';
 import type { DEFAULT_APP_LIMITS } from './rateLimiter';
-import type { LeagueEntryDto, RiotAccountDto, TftMatchDto } from './types';
+import type { CurrentGameInfoDto, LeagueEntryDto, RiotAccountDto, TftMatchDto } from './types';
 
 const log = createLogger('riot:tft');
 
@@ -138,6 +138,16 @@ export class TftApi {
         allow404: true
       })) ?? []
     );
+  }
+
+  /** Returns null when the player is not in a TFT game. */
+  async getActiveGame(puuid: string): Promise<CurrentGameInfoDto | null> {
+    return this.http.request<CurrentGameInfoDto>({
+      method: 'spectator-tft-v5.active-game',
+      host: this.platformHost,
+      path: `/lol/spectator/tft/v5/active-games/by-puuid/${puuid}`,
+      allow404: true
+    });
   }
 
   async getMatch(matchId: string): Promise<TftMatchDto | null> {

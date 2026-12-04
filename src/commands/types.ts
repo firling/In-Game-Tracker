@@ -11,6 +11,7 @@ import type { LeagueApi } from '../riot/leagueApi';
 import type { RiotHttpClient } from '../riot/http';
 import type { TftApi } from '../riot/tftApi';
 import type { RecapService } from '../services/recap';
+import type { TftRecapService } from '../services/tftRecap';
 
 export interface CommandContext {
   config: AppConfig;
@@ -18,6 +19,7 @@ export interface CommandContext {
   http: RiotHttpClient;
   tftApi: TftApi;
   recap: RecapService;
+  tftRecap: TftRecapService;
   startedAt: number;
 }
 

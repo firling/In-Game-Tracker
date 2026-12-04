@@ -3,7 +3,8 @@ import { mapWithConcurrency } from '../core/async';
 import { createLogger } from '../core/logger';
 import * as accountsRepo from '../db/repositories/accounts';
 import { statsSince } from '../db/repositories/games';
-import { TRACKED_QUEUES } from '../riot/constants';
+import { tftStatsSince } from '../db/repositories/tftGames';
+import { QUEUE_RANKED_SOLO, QUEUE_TFT_RANKED } from '../riot/constants';
 import type { LeagueEntryDto } from '../riot/types';
 import { climbLeaderboardEmbed, leaderboardEmbed, type ClimbRow, type LeaderboardRow } from '../ui/embeds/leaderboard';
 import { riotErrorEmbed } from './register';
@@ -33,7 +34,12 @@ export const leaderboardCommand: BotCommand = {
           { name: 'Rang · Flex', value: 'RANKED_FLEX_SR' },
           { name: 'Progression · 24 h', value: 'climb:day' },
           { name: 'Progression · 7 jours', value: 'climb:week' },
-          { name: 'Progression · 30 jours', value: 'climb:month' }
+          { name: 'Progression · 30 jours', value: 'climb:month' },
+          { name: 'TFT · Rang', value: 'tft:RANKED_TFT' },
+          { name: 'TFT · Rang Double Up', value: 'tft:RANKED_TFT_DOUBLE_UP' },
+          { name: 'TFT · Progression 24 h', value: 'tftclimb:day' },
+          { name: 'TFT · Progression 7 jours', value: 'tftclimb:week' },
+          { name: 'TFT · Progression 30 jours', value: 'tftclimb:month' }
         )
     ),
 
@@ -47,12 +53,23 @@ export const leaderboardCommand: BotCommand = {
         await interaction.editReply({ embeds: [climbEmbedFor(choice.slice('climb:'.length))] });
         return;
       }
+      if (choice.startsWith('tftclimb:')) {
+        await interaction.editReply({ embeds: [tftClimbEmbedFor(choice.slice('tftclimb:'.length))] });
+        return;
+      }
 
+      const tftQueue = choice.startsWith('tft:') ? choice.slice('tft:'.length) : null;
       const accounts = accountsRepo.listAccounts().slice(0, MAX_ACCOUNTS);
       const settled = await mapWithConcurrency(accounts, 4, async (account): Promise<LeaderboardRow | null> => {
         let entry: LeagueEntryDto | null = null;
         try {
-          entry = await context.api.getRankedEntry(account.puuid, choice);
+          if (tftQueue) {
+            // TFT may run on its own key, which sees its own PUUIDs.
+            const puuid = await context.tftApi.puuidFor(account);
+            entry = puuid ? await context.tftApi.getRankedEntry(puuid, tftQueue) : null;
+          } else {
+            entry = await context.api.getRankedEntry(account.puuid, choice);
+          }
         } catch (error) {
           log.debug('Rang indisponible', { accountId: account.id, error: String(error) });
         }
@@ -65,7 +82,7 @@ export const leaderboardCommand: BotCommand = {
         .filter((row): row is LeaderboardRow => row !== null);
 
       await interaction.editReply({
-        embeds: [leaderboardEmbed(rows, choice === 'RANKED_SOLO_5x5' ? 'Solo/Duo' : 'Flex')]
+        embeds: [leaderboardEmbed(rows, queueLabelFor(choice))]
       });
     } catch (error) {
       log.error('Échec de /leaderboard', error);
@@ -76,7 +93,8 @@ export const leaderboardCommand: BotCommand = {
 
 function climbEmbedFor(periodKey: string) {
   const period = PERIODS[periodKey] ?? PERIODS.week;
-  const stats = statsSince(Date.now() - period.ms, TRACKED_QUEUES);
+  // Solo/Duo only, like the daily recap: Flex LP is a separate ladder.
+  const stats = statsSince(Date.now() - period.ms, [QUEUE_RANKED_SOLO]);
 
   const rows: ClimbRow[] = stats
     .map((stat) => {
@@ -86,4 +104,31 @@ function climbEmbedFor(periodKey: string) {
     .filter((row): row is ClimbRow => row !== null);
 
   return climbLeaderboardEmbed(rows, period.label);
+}
+
+function queueLabelFor(choice: string): string {
+  if (choice === 'RANKED_SOLO_5x5') return 'Solo/Duo';
+  if (choice === 'RANKED_FLEX_SR') return 'Flex';
+  if (choice === 'tft:RANKED_TFT_DOUBLE_UP') return 'TFT Double Up';
+  return 'TFT';
+}
+
+/** TFT climb: ranked TFT only, with placements instead of a win/loss record. */
+function tftClimbEmbedFor(periodKey: string) {
+  const period = PERIODS[periodKey] ?? PERIODS.week;
+  const rows: ClimbRow[] = tftStatsSince(Date.now() - period.ms, [QUEUE_TFT_RANKED])
+    .map((stat) => {
+      const account = accountsRepo.findById(stat.accountId);
+      if (!account) return null;
+      return {
+        account,
+        lpChange: stat.lpChange,
+        wins: stat.top4,
+        losses: stat.games - stat.top4,
+        summary: `${stat.games} partie${stat.games > 1 ? 's' : ''} · moy. ${stat.averagePlacement.toFixed(1)} · ${stat.top4} top 4`
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null);
+
+  return climbLeaderboardEmbed(rows, period.label, 'TFT');
 }

@@ -12,7 +12,14 @@ import type { TftApi } from '../riot/tftApi';
 import { tftData } from '../riot/tftData';
 import type { LeagueEntryDto, TftMatchDto } from '../riot/types';
 import { renderTftBoard } from '../ui/render/tftBoard';
-import { TFT_BOARD_FILENAME, tftBoardView, tftResultEmbed, type TftResultView } from '../ui/embeds/tft';
+import {
+  TFT_BOARD_FILENAME,
+  tftBoardView,
+  tftResultEmbed,
+  tftStartEmbed,
+  type TftResultView,
+  type TftStartView
+} from '../ui/embeds/tft';
 import type { Notifier } from '../services/notifier';
 
 const log = createLogger('tracker:tft');
@@ -29,6 +36,18 @@ const ACCOUNT_WARNING_INTERVAL_MS = 30 * 60 * 1000;
  * key shares the League budget, which must not be spent on doomed TFT calls.
  */
 const ACCESS_RETRY_INTERVAL_MS = 15 * 60 * 1000;
+/** A started game that never shows up in the match history is given up after this. */
+const PENDING_TIMEOUT_MS = 3 * 60 * 60 * 1000;
+
+interface PendingStartRow {
+  account_id: number;
+  match_id: string;
+  queue_id: number;
+  started_at: number;
+  tier_before: string | null;
+  rank_before: string | null;
+  lp_before: number | null;
+}
 
 export interface TftTrackerOptions {
   intervalMs: number;
@@ -36,10 +55,12 @@ export interface TftTrackerOptions {
 }
 
 /**
- * TFT results tracker.
+ * TFT tracker for ranked queues.
  *
- * Reads match history rather than the spectator API, so games are announced
- * once finished, with the final board.
+ * The spectator endpoint announces a game when it starts (one message per
+ * lobby) and records the rank at that moment; the match history then completes
+ * that row and announces the result with the final board. Accounts the
+ * spectator endpoint never sees (streamer mode) still get their result.
  */
 export class TftTracker {
   private timer: NodeJS.Timeout | null = null;
@@ -106,6 +127,9 @@ export class TftTracker {
         }
       });
 
+      this.abandonStalePending();
+      await this.announcePendingStarts();
+
       if (accessDenied) {
         this.accessDenied = { at: Date.now(), keyVersion: this.api.keyVersion };
         this.warnAccessDenied();
@@ -155,6 +179,7 @@ export class TftTracker {
     if (!puuid) return;
 
     await this.ensureBaseline(account, puuid);
+    await this.recordActiveGame(account, puuid);
 
     const matchIds = await this.api.getMatchIds(puuid, MATCHES_PER_CHECK);
     // Oldest first so a burst of games is announced in the order they happened.
@@ -191,11 +216,138 @@ export class TftTracker {
     this.baselined.add(account.id);
   }
 
+  /** Records a ranked game in progress; announced later by `announcePendingStarts`. */
+  private async recordActiveGame(account: Account, puuid: string): Promise<void> {
+    let game;
+    try {
+      game = await this.api.getActiveGame(puuid);
+    } catch (error) {
+      // Spectator is Riot's flakiest endpoint: a failure means "unknown", and
+      // the result is still announced from the match history.
+      if (isAccessDenied(error)) throw error;
+      log.debug('Partie TFT en cours illisible', { accountId: account.id, error: String(error) });
+      return;
+    }
+    if (!game || !TRACKED_TFT_QUEUES.includes(game.gameQueueConfigId)) return;
+
+    const matchId = `${game.platformId.toUpperCase()}_${game.gameId}`;
+    const known = getDatabase()
+      .prepare('SELECT 1 FROM tracked_tft_games WHERE account_id = ? AND match_id = ?')
+      .get(account.id, matchId);
+    if (known) return;
+
+    const queueType = tftQueueTypeFor(game.gameQueueConfigId);
+    const rank = queueType ? await this.api.getRankedEntry(puuid, queueType, true).catch(() => null) : null;
+    if (rank) this.snapshot(account.id, rank);
+
+    getDatabase()
+      .prepare(
+        `INSERT OR IGNORE INTO tracked_tft_games
+           (account_id, match_id, queue_id, started_at, notified_start, notified_end, status,
+            tier_before, rank_before, lp_before)
+         VALUES (?, ?, ?, ?, 0, 0, 'pending', ?, ?, ?)`
+      )
+      .run(
+        account.id,
+        matchId,
+        game.gameQueueConfigId,
+        // Riot reports 0 while the lobby is still loading.
+        game.gameStartTime > 0 ? game.gameStartTime : Date.now(),
+        rank?.tier ?? null,
+        rank?.rank ?? null,
+        rank?.leaguePoints ?? null
+      );
+
+    log.info('Partie TFT détectée', {
+      account: `${account.gameName}#${account.tagLine}`,
+      matchId,
+      queue: queueNameFor(game.gameQueueConfigId)
+    });
+  }
+
+  /**
+   * One message per lobby, however many tracked players are in it. Kept apart
+   * from detection so a failed send is retried by the next cycle's query
+   * rather than lost — but marked either way, never re-sent forever.
+   */
+  private async announcePendingStarts(): Promise<void> {
+    const rows = getDatabase()
+      .prepare(
+        `SELECT account_id, match_id, queue_id, started_at, tier_before, rank_before, lp_before
+         FROM tracked_tft_games WHERE status = 'pending' AND notified_start = 0
+         ORDER BY started_at ASC`
+      )
+      .all() as PendingStartRow[];
+    if (rows.length === 0) return;
+
+    const byMatch = new Map<string, PendingStartRow[]>();
+    for (const row of rows) byMatch.set(row.match_id, [...(byMatch.get(row.match_id) ?? []), row]);
+
+    for (const [matchId, games] of byMatch) {
+      const players = games
+        .map((game) => {
+          const account = accountsRepo.findById(game.account_id);
+          if (!account) return null;
+          return {
+            player: {
+              accountId: account.id,
+              discordUserId: account.discordUserId,
+              gameName: account.gameName,
+              tagLine: account.tagLine,
+              platform: account.platform
+            },
+            rank:
+              game.tier_before && game.rank_before && game.lp_before !== null
+                ? { tier: game.tier_before, rank: game.rank_before, leaguePoints: game.lp_before }
+                : null
+          };
+        })
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+      if (players.length > 0) {
+        const view: TftStartView = {
+          queueName: queueNameFor(games[0].queue_id),
+          startedAt: games[0].started_at,
+          players
+        };
+        const sent = await this.notifier.send(tftStartEmbed(view));
+        if (!sent) log.warn('Annonce de début TFT non envoyée', { matchId });
+      }
+
+      getDatabase()
+        .prepare('UPDATE tracked_tft_games SET notified_start = 1 WHERE match_id = ? AND status = ?')
+        .run(matchId, 'pending');
+    }
+  }
+
+  private abandonStalePending(): void {
+    const result = getDatabase()
+      .prepare(`UPDATE tracked_tft_games SET status = 'abandoned' WHERE status = 'pending' AND started_at < ?`)
+      .run(Date.now() - PENDING_TIMEOUT_MS);
+    if (result.changes > 0) log.warn(`${result.changes} partie(s) TFT jamais résolue(s) abandonnée(s)`);
+  }
+
+  /** A pending row (game seen live) still needs its result. */
   private alreadyRecorded(accountId: number, matchId: string): boolean {
     const row = getDatabase()
-      .prepare('SELECT 1 FROM tracked_tft_games WHERE account_id = ? AND match_id = ?')
+      .prepare(`SELECT 1 FROM tracked_tft_games WHERE account_id = ? AND match_id = ? AND status <> 'pending'`)
       .get(accountId, matchId);
     return row !== undefined;
+  }
+
+  /** Rank captured when the game was seen starting: the most accurate "before". */
+  private rankAtStart(
+    accountId: number,
+    matchId: string
+  ): { tier: string; rank: string; leaguePoints: number } | null {
+    const row = getDatabase()
+      .prepare(
+        `SELECT tier_before, rank_before, lp_before FROM tracked_tft_games
+         WHERE account_id = ? AND match_id = ? AND status = 'pending'`
+      )
+      .get(accountId, matchId) as Pick<PendingStartRow, 'tier_before' | 'rank_before' | 'lp_before'> | undefined;
+    if (!row?.tier_before || !row.rank_before || row.lp_before === null) return null;
+    return { tier: row.tier_before, rank: row.rank_before, leaguePoints: row.lp_before };
   }
 
   private async handleMatch(
@@ -217,19 +369,27 @@ export class TftTracker {
     const fresh = Date.now() - endedAt <= ANNOUNCE_WINDOW_MS;
 
     const queueType = tftQueueTypeFor(queueId);
-    const rankBefore = queueType ? this.lastKnownRank(account.id, queueType, endedAt) : null;
+    const rankBefore = queueType
+      ? (this.rankAtStart(account.id, matchId) ?? this.lastKnownRank(account.id, queueType, endedAt))
+      : null;
     const rankAfter = queueType ? await this.api.getRankedEntry(puuid, queueType, true).catch(() => null) : null;
     const delta = rankBefore && rankAfter ? rankDelta(rankBefore, rankAfter) : null;
 
     getDatabase()
       .prepare(
-        `INSERT OR IGNORE INTO tracked_tft_games
+        `INSERT INTO tracked_tft_games
            (account_id, match_id, queue_id, started_at, ended_at, notified_start, notified_end, status,
             tier_before, rank_before, lp_before, tier_after, rank_after, lp_after, lp_change,
             placement, level, duration_seconds)
          VALUES (@accountId, @matchId, @queueId, @startedAt, @endedAt, 0, @notified, 'completed',
                  @tierBefore, @rankBefore, @lpBefore, @tierAfter, @rankAfter, @lpAfter, @lpChange,
-                 @placement, @level, @durationSeconds)`
+                 @placement, @level, @durationSeconds)
+         ON CONFLICT(account_id, match_id) DO UPDATE SET
+           ended_at = excluded.ended_at, notified_end = excluded.notified_end, status = 'completed',
+           tier_before = excluded.tier_before, rank_before = excluded.rank_before, lp_before = excluded.lp_before,
+           tier_after = excluded.tier_after, rank_after = excluded.rank_after, lp_after = excluded.lp_after,
+           lp_change = excluded.lp_change, placement = excluded.placement, level = excluded.level,
+           duration_seconds = excluded.duration_seconds`
       )
       .run({
         accountId: account.id,

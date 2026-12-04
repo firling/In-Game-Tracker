@@ -8,6 +8,8 @@ import * as accountsRepo from './accounts';
 import * as gamesRepo from './games';
 import { baselineSnapshot, latestSnapshot, saveSnapshot } from './snapshots';
 import { getSetting, setSetting } from './settings';
+import { tftStatsSince } from './tftGames';
+import { getDatabase } from '../index';
 
 let workDir: string;
 
@@ -351,5 +353,28 @@ describe('settings repository', () => {
     setSetting('demo', 'second');
     assert.equal(getSetting('demo'), 'second');
     assert.equal(getSetting('missing'), null);
+  });
+});
+
+describe('tft games repository', () => {
+  it('aggregates completed ranked results only', () => {
+    const account = newAccount('tft');
+    const insert = getDatabase().prepare(
+      `INSERT INTO tracked_tft_games (account_id, match_id, queue_id, started_at, ended_at, status, placement, lp_change)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const now = Date.now();
+    insert.run(account.id, 'T1', 1100, now - 3000, now - 1000, 'completed', 1, 60);
+    insert.run(account.id, 'T2', 1100, now - 3000, now - 1000, 'completed', 6, -30);
+    insert.run(account.id, 'T3', 1090, now - 3000, now - 1000, 'completed', 2, null);
+    insert.run(account.id, 'T4', 1100, now - 3000, null, 'pending', null, null);
+
+    const [stats] = tftStatsSince(now - 10_000, [1100]).filter((row) => row.accountId === account.id);
+    assert.equal(stats.games, 2);
+    assert.equal(stats.firsts, 1);
+    assert.equal(stats.top4, 1);
+    assert.equal(stats.averagePlacement, 3.5);
+    assert.equal(stats.bestPlacement, 1);
+    assert.equal(stats.lpChange, 30);
   });
 });

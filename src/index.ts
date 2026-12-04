@@ -23,6 +23,7 @@ import { LeagueApi } from './riot/leagueApi';
 import { HealthServer } from './services/health';
 import { Notifier } from './services/notifier';
 import { RecapService } from './services/recap';
+import { TftRecapService } from './services/tftRecap';
 import { listAccounts } from './db/repositories/accounts';
 import { listPendingGames } from './db/repositories/games';
 import { LolTracker } from './trackers/lolTracker';
@@ -75,6 +76,11 @@ async function main(): Promise<void> {
     timezone: config.recap.timezone
   });
 
+  const tftRecap = new TftRecapService(tftApi, tftNotifier, {
+    cron: config.recap.cron,
+    timezone: config.recap.timezone
+  });
+
   const lolTracker = new LolTracker(api, lolNotifier, {
     intervalMs: config.tracking.intervalMs,
     gameTimeoutMs: config.tracking.gameTimeoutMs,
@@ -86,7 +92,7 @@ async function main(): Promise<void> {
     maxAccountsPerCycle: config.tracking.maxAccountsPerCycle
   });
 
-  const context: CommandContext = { config, api, http, tftApi, recap, startedAt: Date.now() };
+  const context: CommandContext = { config, api, http, tftApi, recap, tftRecap, startedAt: Date.now() };
 
   const health = new HealthServer(config.health.port, () => {
     const discordReady = client.isReady();
@@ -114,7 +120,10 @@ async function main(): Promise<void> {
     } else {
       log.info('Suivi TFT désactivé (TFT_ENABLED=false)');
     }
-    if (config.recap.enabled) recap.start();
+    if (config.recap.enabled) {
+      recap.start();
+      if (config.tft.enabled) tftRecap.start();
+    }
 
     log.info('🚀 In-Game Tracker opérationnel');
   });
@@ -129,6 +138,7 @@ async function main(): Promise<void> {
     lolTracker.stop();
     tftTracker.stop();
     recap.stop();
+    tftRecap.stop();
     health.stop();
     dataDragon.stop();
     await client.destroy();
