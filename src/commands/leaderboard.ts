@@ -4,9 +4,10 @@ import { createLogger } from '../core/logger';
 import * as accountsRepo from '../db/repositories/accounts';
 import { statsSince } from '../db/repositories/games';
 import { tftStatsSince } from '../db/repositories/tftGames';
-import { QUEUE_RANKED_SOLO, QUEUE_TFT_RANKED } from '../riot/constants';
+import { QUEUE_RANKED_SOLO, QUEUE_TFT_DOUBLE_UP, QUEUE_TFT_RANKED } from '../riot/constants';
 import type { LeagueEntryDto } from '../riot/types';
 import { climbLeaderboardEmbed, leaderboardEmbed, type ClimbRow, type LeaderboardRow } from '../ui/embeds/leaderboard';
+import { percent } from '../ui/format';
 import { riotErrorEmbed } from './register';
 import type { BotCommand } from './types';
 
@@ -73,7 +74,8 @@ export const leaderboardCommand: BotCommand = {
         } catch (error) {
           log.debug('Rang indisponible', { accountId: account.id, error: String(error) });
         }
-        return entry ? { account, entry } : null;
+        if (!entry) return null;
+        return tftQueue ? { account, entry, statsLine: tftStatsLine(account.id, entry, tftQueue) } : { account, entry };
       });
 
       const rows = settled
@@ -125,10 +127,32 @@ function tftClimbEmbedFor(periodKey: string) {
         lpChange: stat.lpChange,
         wins: stat.top4,
         losses: stat.games - stat.top4,
-        summary: `${stat.games} partie${stat.games > 1 ? 's' : ''} · moy. ${stat.averagePlacement.toFixed(1)} · ${stat.top4} top 4`
+        summary:
+          `${stat.games} partie${stat.games > 1 ? 's' : ''} · moy. ${stat.averagePlacement.toFixed(1)} · ` +
+          `${percent((stat.top4 / stat.games) * 100)} top 4 · ${percent((stat.firsts / stat.games) * 100)} top 1`
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
 
   return climbLeaderboardEmbed(rows, period.label, 'TFT');
+}
+
+/**
+ * TFT line. A TFT league entry counts top 4 finishes as `wins` (checked against
+ * real placements), so games and top 4 rate cover the whole season. Riot
+ * exposes no first-place count: the top 1 rate comes from the ranked games the
+ * bot recorded, and says how many.
+ */
+function tftStatsLine(accountId: number, entry: LeagueEntryDto, queueType: string): string {
+  const games = entry.wins + entry.losses;
+  const top4 = games > 0 ? (entry.wins / games) * 100 : null;
+
+  const queueId = queueType === 'RANKED_TFT_DOUBLE_UP' ? QUEUE_TFT_DOUBLE_UP : QUEUE_TFT_RANKED;
+  const tracked = tftStatsSince(0, [queueId]).find((row) => row.accountId === accountId);
+  const top1 = tracked && tracked.games > 0 ? (tracked.firsts / tracked.games) * 100 : null;
+  const top1Text = tracked
+    ? `${percent(top1)} top 1 (sur ${tracked.games} suivie${tracked.games > 1 ? 's' : ''})`
+    : 'top 1 : —';
+
+  return `**${games}** partie${games > 1 ? 's' : ''} · **${percent(top4)}** top 4 · ${top1Text}`;
 }

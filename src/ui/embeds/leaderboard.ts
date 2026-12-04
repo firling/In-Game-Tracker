@@ -8,6 +8,8 @@ import { COLORS, EMOJI } from '../theme';
 export interface LeaderboardRow {
   account: Account;
   entry: LeagueEntryDto;
+  /** Replaces the "xV yD · winrate" line, e.g. with TFT placements. */
+  statsLine?: string;
 }
 
 function medal(index: number): string {
@@ -38,7 +40,7 @@ export function leaderboardEmbed(rows: LeaderboardRow[], queueLabel: string): Em
     return (
       `${medal(index)} **${formatDivision(entry.tier, entry.rank)}** · ${entry.leaguePoints} LP\n` +
       `⠀⠀${riotId(account.gameName, account.tagLine)} — ${mention(account.discordUserId)}\n` +
-      `⠀⠀${entry.wins}V ${entry.losses}D · ${percent(rate, 1)}`
+      `⠀⠀${row.statsLine ?? `${entry.wins}V ${entry.losses}D · ${percent(rate, 1)}`}`
     );
   });
 
